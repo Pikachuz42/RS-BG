@@ -14,7 +14,7 @@ everything else.
 
 - **Game Library** page with installed Steam, Riot, and manual game entries.
 - **Local game icons**: Steam library covers, Riot product icons, and optional custom icons.
-- **Launch & apply** through Steam, Riot Client, or a manual executable, with automatic profile reuse.
+- **Launch & apply** through Steam, Riot Client, or a manual executable, with automatic profile reuse; the game window is detected and saved to the profile automatically.
 - **Visual area editor** with eight resize handles, edge snapping, presets, and a 16:9 lock.
 - **Start with Windows**, **start hidden in the tray**, and **close-to-tray** options.
 - Tray icon with Show, Hide to tray, and Exit; a **Hide** button in the header.
@@ -74,10 +74,12 @@ cargo test -- --ignored --test-threads=1
 4. Press **Launch & apply**.
 
 Riot games with a known game process are configured automatically on launch.
-For Steam games, the first launch asks which new window belongs to the game and
-saves that choice as a profile. On later launches RustBorderless applies the profile
-automatically. If a launcher appears first, pick the actual game window; the
-profile is updated.
+For Steam games, RustBorderless watches the windows that appear after the click,
+ignores launchers and crash reporters, applies the area to the game window it
+detects, and saves that window's process and executable to the profile. Titles
+with a build suffix (`Icarus-3.0.39.161024-Shipping-...`) are recognised by the
+game name. If detection cannot decide, the candidate list is shown so you can
+pick the window yourself; that pick is saved too.
 
 For Epic, GOG, Xbox, or standalone games, use **Add** and enter the executable,
 optional arguments, install folder, and optional icon path. Manual entries are
@@ -199,6 +201,8 @@ the profile attached to the right display if monitor order changes. The
 `game_id` is `steam:<appid>` or `riot:<product>`; it links a profile to a
 library entry. `exe_path` is optional and makes matching exact when two games
 share a process name. A profile with `exe_path`, `process`, and `title` all empty
+matches every window started from its `install_dir`; this is how a Steam profile
+works before its window has been seen. Without an `install_dir` such a profile
 never auto-matches, but it can still be launched from the Library page.
 
 Manual library entries:

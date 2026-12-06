@@ -73,7 +73,19 @@ pub struct PendingLaunch {
     pub started: Instant,
     pub last_poll: Instant,
     pub phase: LaunchPhase,
+    /// Process name of the window that looks like the game, once one is seen.
+    pub detected: Option<String>,
+    /// Key and first-sighting time of the current best candidate.
+    pub best_key: Option<isize>,
+    pub best_since: Instant,
 }
+
+/// How long the best-looking window must stay put before it is applied and
+/// written to the profile. Gives a launcher time to hand over to the game.
+const AUTO_DETECT_SETTLE: Duration = Duration::from_millis(2500);
+
+/// After this long without a confident pick, offer the manual window list.
+const PICKER_FALLBACK_AFTER: Duration = Duration::from_secs(8);
 
 pub struct BorderlessApp {
     pub config_file: ConfigFile,
@@ -453,6 +465,9 @@ impl BorderlessApp {
             started: Instant::now(),
             last_poll: Instant::now() - Duration::from_secs(1),
             phase: LaunchPhase::Waiting,
+            detected: None,
+            best_key: None,
+            best_since: Instant::now(),
         });
         self.log(
             format!("Launching '{}'; waiting for its window.", game.name),
@@ -686,15 +701,15 @@ impl BorderlessApp {
             return;
         }
 
-        let (baseline, install_dir, expected_process, profile_index, settings, started) = {
+        let (baseline, install_dir, expected_process, profile_index, started, game_name) = {
             let pending = self.pending_launch.as_ref().expect("pending launch");
             (
                 pending.baseline.clone(),
                 pending.install_dir.clone(),
                 pending.expected_process.clone(),
                 pending.profile_index,
-                pending.settings.clone(),
                 pending.started,
+                pending.game_name.clone(),
             )
         };
         let windows = win::enumerate_windows();
@@ -713,35 +728,60 @@ impl BorderlessApp {
                         && window
                             .exe_path
                             .as_deref()
-                            .is_some_and(|path| path_is_under(path, &install_dir)))
+                            .is_some_and(|path| crate::config::path_is_under(path, &install_dir)))
             })
             .cloned()
             .collect();
 
-        if let Some(profile) = profile.as_ref() {
-            if let Some(window) = candidates.iter().find(|window| {
-                profile.matches(&window.title, &window.process, window.exe_path.as_deref())
-            }) {
-                let hwnd = window.hwnd;
-                let key = window.key();
-                self.pending_launch = None;
-                self.windows = windows;
-                self.apply_to_window(hwnd, key, &settings, "Game launch");
-                return;
+        let best = pick_game_window(&candidates, &game_name, profile.as_ref());
+        let now = Instant::now();
+        let mut ready: Option<WindowInfo> = None;
+        if let Some(window) = best {
+            let exact = profile.as_ref().is_some_and(|profile| {
+                !profile.process.trim().is_empty()
+                    && profile.matches(&window.title, &window.process, window.exe_path.as_deref())
+            });
+            let key = window.key();
+            if let Some(pending) = self.pending_launch.as_mut() {
+                pending.detected = Some(window.process.clone());
+                if pending.best_key == Some(key) {
+                    if exact || now.duration_since(pending.best_since) >= AUTO_DETECT_SETTLE {
+                        ready = Some(window.clone());
+                    }
+                } else {
+                    pending.best_key = Some(key);
+                    pending.best_since = now;
+                }
             }
+        } else if let Some(pending) = self.pending_launch.as_mut() {
+            pending.best_key = None;
+            pending.detected = None;
         }
 
-        if !candidates.is_empty() {
-            let show_picker = profile.is_none() || started.elapsed() > Duration::from_secs(4);
-            if let Some(pending) = &mut self.pending_launch {
-                pending.candidates = candidates;
-                if show_picker {
-                    pending.phase = LaunchPhase::ChooseWindow;
-                }
-                pending.last_poll = Instant::now();
+        if let Some(window) = ready {
+            let Some(pending) = self.pending_launch.take() else {
+                return;
+            };
+            self.commit_launch_window(&pending, &window);
+            self.log(
+                format!(
+                    "Detected {} and saved it to the '{}' profile.",
+                    window.process, pending.game_name
+                ),
+                StatusKind::Success,
+            );
+            return;
+        }
+
+        if let Some(pending) = self.pending_launch.as_mut() {
+            pending.candidates = candidates;
+            pending.last_poll = now;
+            if pending.phase == LaunchPhase::Waiting
+                && !pending.candidates.is_empty()
+                && started.elapsed() > PICKER_FALLBACK_AFTER
+            {
+                pending.phase = LaunchPhase::ChooseWindow;
             }
-        } else if let Some(pending) = &mut self.pending_launch {
-            pending.last_poll = Instant::now();
         }
         self.windows = windows;
     }
@@ -759,54 +799,20 @@ impl BorderlessApp {
             self.pending_launch = Some(pending);
             return;
         };
-
-        let settings = pending.settings.clone();
-        if let Some(index) = pending.profile_index {
-            if let Some(favorite) = self.config_file.config.favorites.get_mut(index) {
-                favorite.game_id = Some(pending.game_id.clone());
-                favorite.appid = pending.appid;
-                favorite.process = window.process.clone();
-                favorite.title = String::new();
-                favorite.exe_path = window.exe_path.clone();
-                favorite.area = settings.area.clone();
-                favorite.topmost = settings.topmost;
-                favorite.remove_menu = settings.remove_menu;
-                favorite.strip_extra_styles = settings.strip_extra_styles;
-                favorite.hide_taskbar = settings.hide_taskbar;
-                favorite.hide_cursor = settings.hide_cursor;
-                favorite.mute_background = settings.mute_background;
-            }
-        } else {
-            let mut favorite = Favorite {
-                name: pending.game_name.clone(),
-                process: window.process.clone(),
-                title: String::new(),
-                game_id: Some(pending.game_id.clone()),
-                appid: pending.appid,
-                install_dir: Some(pending.install_dir.to_string_lossy().into_owned()),
-                exe_path: window.exe_path.clone(),
-                area: settings.area.clone(),
-                width: settings.width,
-                height: settings.height,
-                topmost: settings.topmost,
-                remove_menu: settings.remove_menu,
-                strip_extra_styles: settings.strip_extra_styles,
-                hide_taskbar: settings.hide_taskbar,
-                hide_cursor: settings.hide_cursor,
-                mute_background: settings.mute_background,
-                enabled: true,
-            };
-            favorite.normalize();
-            self.config_file.config.favorites.push(favorite);
-        }
-        self.config_file.config.normalize();
-        let _ = self.config_file.save();
-        self.windows = win::enumerate_windows();
-        self.apply_to_window(window.hwnd, window.key(), &settings, "Game launch");
+        self.commit_launch_window(&pending, &window);
         self.log(
             format!("Added '{}' to profiles.", pending.game_name),
             StatusKind::Success,
         );
+    }
+
+    /// Apply the launch settings to `window` and write its process and
+    /// executable into the game's profile, so later launches match it exactly.
+    fn commit_launch_window(&mut self, pending: &PendingLaunch, window: &WindowInfo) {
+        update_profile_for_window(pending, window, &mut self.config_file.config.favorites);
+        self.config_file.config.normalize();
+        let _ = self.config_file.save();
+        self.apply_to_window(window.hwnd, window.key(), &pending.settings, "Game launch");
     }
 
     pub fn cancel_launch(&mut self) {
@@ -1710,6 +1716,59 @@ fn load_icon(ctx: &egui::Context, path: &Path) -> Option<egui::TextureHandle> {
     ))
 }
 
+/// Write the detected window's identity and the launch settings into the
+/// game's profile, creating the profile if the game did not have one yet.
+fn update_profile_for_window(
+    pending: &PendingLaunch,
+    window: &WindowInfo,
+    favorites: &mut Vec<Favorite>,
+) {
+    let settings = &pending.settings;
+    if let Some(index) = pending.profile_index {
+        let Some(favorite) = favorites.get_mut(index) else {
+            return;
+        };
+        favorite.game_id = Some(pending.game_id.clone());
+        favorite.appid = pending.appid;
+        favorite.process = window.process.clone();
+        favorite.title = String::new();
+        favorite.exe_path = window.exe_path.clone();
+        favorite.install_dir = Some(pending.install_dir.to_string_lossy().into_owned());
+        favorite.area = settings.area.clone();
+        favorite.width = settings.width;
+        favorite.height = settings.height;
+        favorite.topmost = settings.topmost;
+        favorite.remove_menu = settings.remove_menu;
+        favorite.strip_extra_styles = settings.strip_extra_styles;
+        favorite.hide_taskbar = settings.hide_taskbar;
+        favorite.hide_cursor = settings.hide_cursor;
+        favorite.mute_background = settings.mute_background;
+        return;
+    }
+
+    let mut favorite = Favorite {
+        name: pending.game_name.clone(),
+        process: window.process.clone(),
+        title: String::new(),
+        game_id: Some(pending.game_id.clone()),
+        appid: pending.appid,
+        install_dir: Some(pending.install_dir.to_string_lossy().into_owned()),
+        exe_path: window.exe_path.clone(),
+        area: settings.area.clone(),
+        width: settings.width,
+        height: settings.height,
+        topmost: settings.topmost,
+        remove_menu: settings.remove_menu,
+        strip_extra_styles: settings.strip_extra_styles,
+        hide_taskbar: settings.hide_taskbar,
+        hide_cursor: settings.hide_cursor,
+        mute_background: settings.mute_background,
+        enabled: true,
+    };
+    favorite.normalize();
+    favorites.push(favorite);
+}
+
 fn is_steam_window(window: &WindowInfo) -> bool {
     matches!(
         window.process.to_ascii_lowercase().as_str(),
@@ -1717,14 +1776,213 @@ fn is_steam_window(window: &WindowInfo) -> bool {
     )
 }
 
-fn path_is_under(path: &str, root: &Path) -> bool {
-    let path = path.replace('/', "\\").to_ascii_lowercase();
-    let root = root
-        .to_string_lossy()
-        .replace('/', "\\")
-        .to_ascii_lowercase();
-    path == root
-        || path
-            .strip_prefix(&root)
-            .is_some_and(|suffix| suffix.starts_with('\\'))
+/// Windows that belong to a launcher, updater, or crash handler rather than to
+/// the running game. They are shown in the manual list but never auto-picked.
+fn is_helper_window(window: &WindowInfo) -> bool {
+    let process = window.process.to_ascii_lowercase();
+    let title = window.title.to_ascii_lowercase();
+    process.contains("crashreport")
+        || process.contains("crashpad")
+        || process.contains("werfault")
+        || process.contains("unitycrashhandler")
+        || process.contains("launcher")
+        || title.contains("crash reporter")
+}
+
+/// Pick the window most likely to be the launched game.
+///
+/// Titles often carry a build/version suffix (for example
+/// `Icarus-3.0.39.161024-Shipping-DangerousHorizons`), so the game name is
+/// matched as a substring rather than as the whole title. The game's own binary
+/// and the largest window win; a window that already matches the profile wins
+/// outright.
+fn pick_game_window<'a>(
+    candidates: &'a [WindowInfo],
+    game_name: &str,
+    profile: Option<&Favorite>,
+) -> Option<&'a WindowInfo> {
+    candidates
+        .iter()
+        .filter(|window| !is_helper_window(window))
+        .max_by_key(|window| detection_score(window, game_name, profile))
+}
+
+fn detection_score(window: &WindowInfo, game_name: &str, profile: Option<&Favorite>) -> i64 {
+    let mut score = i64::from(window.rect.w) * i64::from(window.rect.h) / 1000;
+    let process = window.process.to_ascii_lowercase();
+    let name = game_name.trim().to_ascii_lowercase();
+    if process.ends_with("shipping.exe") {
+        score += 1_000_000;
+    }
+    if !name.is_empty() && window.title.to_ascii_lowercase().contains(&name) {
+        score += 10_000_000;
+    }
+    if profile.is_some_and(|profile| {
+        !profile.process.trim().is_empty()
+            && profile.matches(&window.title, &window.process, window.exe_path.as_deref())
+    }) {
+        score += 100_000_000;
+    }
+    score
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{detection_score, pick_game_window, update_profile_for_window, PendingLaunch};
+    use crate::config::{Favorite, WindowArea, WindowSettings};
+    use crate::geometry::Rect;
+    use crate::win::WindowInfo;
+    use std::collections::HashSet;
+    use std::path::PathBuf;
+    use std::time::Instant;
+
+    fn window(title: &str, process: &str, width: i32, height: i32) -> WindowInfo {
+        WindowInfo {
+            hwnd: std::ptr::null_mut(),
+            title: title.into(),
+            process: process.into(),
+            exe_path: Some(format!(r"D:\SteamLibrary\steamapps\common\Game\{process}")),
+            pid: 1,
+            rect: Rect::new(0, 0, width, height),
+            monitor: Rect::new(0, 0, 2560, 1440),
+            topmost: false,
+            borderless: false,
+        }
+    }
+
+    fn pending(profile_index: Option<usize>) -> PendingLaunch {
+        PendingLaunch {
+            game_id: "steam:1149460".into(),
+            appid: Some(1_149_460),
+            game_name: "Icarus".into(),
+            install_dir: PathBuf::from(r"D:\SteamLibrary\steamapps\common\Icarus"),
+            expected_process: String::new(),
+            profile_index,
+            settings: WindowSettings {
+                area: Some(WindowArea {
+                    monitor: 0,
+                    device: r"\\.\DISPLAY1".into(),
+                    x: 1280,
+                    y: 0,
+                    width: 0,
+                    height: 0,
+                }),
+                topmost: true,
+                ..WindowSettings::default()
+            },
+            baseline: HashSet::new(),
+            candidates: Vec::new(),
+            started: Instant::now(),
+            last_poll: Instant::now(),
+            phase: super::LaunchPhase::Waiting,
+            detected: None,
+            best_key: None,
+            best_since: Instant::now(),
+        }
+    }
+
+    #[test]
+    fn prefers_the_game_window_over_a_launcher() {
+        let candidates = vec![
+            window("Icarus Launcher", "IcarusLauncher.exe", 900, 600),
+            window("Icarus", "Icarus.exe", 1280, 720),
+            window(
+                "Icarus-3.0.39.161024-Shipping-DangerousHorizons",
+                "Icarus-Win64-Shipping.exe",
+                2560,
+                1440,
+            ),
+        ];
+        let picked = pick_game_window(&candidates, "Icarus", None).expect("a window");
+        assert_eq!(picked.process, "Icarus-Win64-Shipping.exe");
+    }
+
+    #[test]
+    fn version_suffix_still_matches_the_game_name() {
+        let candidates = vec![
+            window("Untitled Window", "Other.exe", 2560, 1440),
+            window("Demonologist-1.4.2-Shipping", "Demonologist.exe", 1280, 720),
+        ];
+        let picked = pick_game_window(&candidates, "Demonologist", None).expect("a window");
+        assert_eq!(picked.process, "Demonologist.exe");
+    }
+
+    #[test]
+    fn never_auto_picks_a_crash_reporter() {
+        let candidates = vec![window(
+            "Icarus Crash Reporter",
+            "CrashReportClient.exe",
+            800,
+            600,
+        )];
+        assert!(pick_game_window(&candidates, "Icarus", None).is_none());
+    }
+
+    #[test]
+    fn a_matching_profile_wins_over_window_size() {
+        let favorite = Favorite {
+            name: "Game".into(),
+            process: "Game.exe".into(),
+            ..Favorite::default()
+        };
+        let candidates = vec![
+            window("Game", "Overlay.exe", 2560, 1440),
+            window("Game", "Game.exe", 1280, 720),
+        ];
+        let picked = pick_game_window(&candidates, "Game", Some(&favorite)).expect("a window");
+        assert_eq!(picked.process, "Game.exe");
+        let scores: Vec<i64> = candidates
+            .iter()
+            .map(|window| detection_score(window, "Game", Some(&favorite)))
+            .collect();
+        assert!(scores[1] > scores[0]);
+    }
+
+    #[test]
+    fn detection_writes_process_and_exe_to_the_existing_profile() {
+        let mut favorites = vec![Favorite {
+            name: "Icarus".into(),
+            game_id: Some("steam:1149460".into()),
+            appid: Some(1_149_460),
+            install_dir: Some(r"D:\SteamLibrary\steamapps\common\Icarus".into()),
+            ..Favorite::default()
+        }];
+        let window = window(
+            "Icarus-3.0.39.161024-Shipping-DangerousHorizons",
+            "Icarus-Win64-Shipping.exe",
+            2560,
+            1440,
+        );
+        update_profile_for_window(&pending(Some(0)), &window, &mut favorites);
+        assert_eq!(favorites.len(), 1);
+        assert_eq!(favorites[0].name, "Icarus");
+        assert_eq!(favorites[0].process, "Icarus-Win64-Shipping.exe");
+        assert_eq!(
+            favorites[0].exe_path.as_deref(),
+            Some(r"D:\SteamLibrary\steamapps\common\Game\Icarus-Win64-Shipping.exe")
+        );
+        assert!(favorites[0].topmost);
+        assert!(favorites[0].enabled);
+        assert!(favorites[0].matches(
+            "Icarus-3.0.39.161024-Shipping-DangerousHorizons",
+            "Icarus-Win64-Shipping.exe",
+            Some(r"D:\SteamLibrary\steamapps\common\Game\Icarus-Win64-Shipping.exe"),
+        ));
+    }
+
+    #[test]
+    fn detection_creates_a_profile_when_the_game_has_none() {
+        let mut favorites = Vec::new();
+        let window = window("Icarus", "Icarus-Win64-Shipping.exe", 2560, 1440);
+        update_profile_for_window(&pending(None), &window, &mut favorites);
+        assert_eq!(favorites.len(), 1);
+        assert_eq!(favorites[0].name, "Icarus");
+        assert_eq!(favorites[0].process, "Icarus-Win64-Shipping.exe");
+        assert_eq!(favorites[0].game_id.as_deref(), Some("steam:1149460"));
+        assert_eq!(
+            favorites[0].install_dir.as_deref(),
+            Some(r"D:\SteamLibrary\steamapps\common\Icarus")
+        );
+        assert!(favorites[0].enabled);
+    }
 }
