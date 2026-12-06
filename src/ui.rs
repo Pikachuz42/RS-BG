@@ -4,7 +4,7 @@ use eframe::egui::{
 };
 
 use crate::app::{BorderlessApp, LaunchPhase, StatusKind, Tab};
-use crate::config::{Theme, WindowArea};
+use crate::config::{Favorite, Theme, WindowArea};
 use crate::library::GameSource;
 use crate::win;
 
@@ -443,7 +443,16 @@ fn library_main(app: &mut BorderlessApp, ui: &mut Ui, p: &Palette) {
         return;
     };
 
-    let profile = app.profile_for_game(&game).is_some();
+    let profile = app
+        .profile_for_game(&game)
+        .and_then(|index| app.config().favorites.get(index))
+        .cloned();
+    let running = app.game_window(&game).is_some();
+    let unsaved = profile
+        .as_ref()
+        .map(Favorite::settings)
+        .is_some_and(|saved| saved != app.library_edit);
+
     ui.horizontal(|ui| {
         ui.vertical(|ui| {
             ui.label(RichText::new(&game.name).size(25.0).strong().color(p.text));
@@ -459,15 +468,15 @@ fn library_main(app: &mut BorderlessApp, ui: &mut Ui, p: &Palette) {
             );
         });
         ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-            if profile {
-                pill(ui, "PROFILE", p.success);
-            }
-            if app
-                .pending_launch
-                .as_ref()
-                .is_some_and(|pending| pending.game_id == game.id)
-            {
+            if running {
                 pill(ui, "RUNNING", p.warning);
+            }
+            match &profile {
+                Some(profile) if profile.executable_missing() => {
+                    pill(ui, "EXE MISSING", p.danger);
+                }
+                Some(_) => pill(ui, "PROFILE", p.success),
+                None => pill(ui, "NOT SET", p.muted),
             }
         });
     });
@@ -478,6 +487,93 @@ fn library_main(app: &mut BorderlessApp, ui: &mut Ui, p: &Palette) {
         launch_panel(app, ui, p);
         ui.add_space(14.0);
     }
+
+    card(ui, p, |ui| {
+        ui.horizontal(|ui| {
+            ui.vertical(|ui| {
+                ui.horizontal(|ui| {
+                    ui.label(RichText::new("Profile").size(12.0).color(p.muted));
+                    match &profile {
+                        Some(profile) if !profile.process.trim().is_empty() => {
+                            ui.label(
+                                RichText::new(profile.process.trim())
+                                    .size(12.0)
+                                    .strong()
+                                    .color(p.text),
+                            );
+                        }
+                        Some(profile) => {
+                            ui.label(
+                                RichText::new(format!(
+                                    "Any window in {}",
+                                    profile
+                                        .install_dir
+                                        .as_deref()
+                                        .unwrap_or("the install folder")
+                                ))
+                                .size(12.0)
+                                .color(p.text),
+                            );
+                        }
+                        None => {
+                            ui.label(
+                                RichText::new("Not configured yet — launch once or save the profile.")
+                                    .size(12.0)
+                                    .color(p.muted),
+                            );
+                        }
+                    }
+                });
+                if let Some(exe) = profile
+                    .as_ref()
+                    .and_then(|profile| profile.exe_path.as_deref())
+                {
+                    let missing = profile.as_ref().is_some_and(Favorite::executable_missing);
+                    ui.label(RichText::new(truncate(exe, 70)).size(10.5).color(if missing {
+                        p.danger
+                    } else {
+                        p.muted
+                    }))
+                    .on_hover_text(exe);
+                    if missing {
+                        ui.label(
+                            RichText::new("The saved executable is gone — re-detect it.")
+                                .size(10.5)
+                                .color(p.warning),
+                        );
+                    }
+                } else if profile.is_some() {
+                    ui.label(
+                        RichText::new("Matches any window in the game folder until a launch pins it.")
+                            .size(10.5)
+                            .color(p.muted),
+                    );
+                }
+            });
+            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                let (label, hint) = if running {
+                    (
+                        "Apply to running game",
+                        "Apply this area to the game that is already running and pin its executable.",
+                    )
+                } else {
+                    (
+                        "Re-detect exe",
+                        "Read the executable from the install folder and update the profile.",
+                    )
+                };
+                if ui
+                    .add(secondary_button(label, p))
+                    .on_hover_text(hint)
+                    .clicked()
+                {
+                    app.refresh_game_executable();
+                }
+            });
+        });
+    });
+
+    ui.add_space(14.0);
 
     card(ui, p, |ui| {
         section_header(
@@ -562,15 +658,6 @@ fn library_main(app: &mut BorderlessApp, ui: &mut Ui, p: &Palette) {
         if ui.add(secondary_button("Save profile", p)).clicked() {
             app.save_library_profile();
         }
-        if ui
-            .add(secondary_button("Refresh exe", p))
-            .on_hover_text(
-                "Re-read the game's executable and update its profile. Applies the area if the game is running.",
-            )
-            .clicked()
-        {
-            app.refresh_game_executable();
-        }
         if ui.add(ghost_button("Open game folder", p)).clicked() {
             app.open_game_folder();
         }
@@ -591,13 +678,18 @@ fn library_main(app: &mut BorderlessApp, ui: &mut Ui, p: &Palette) {
         }
     });
     ui.add_space(6.0);
-    ui.label(
-        RichText::new(
-            "Launch & apply finds the game window, applies this area, and saves it to the profile. Refresh exe re-reads it after a game update.",
+    let (hint, hint_color) = if unsaved {
+        (
+            "Unsaved changes — press Save profile to keep them.",
+            p.warning,
         )
-        .size(10.5)
-        .color(p.muted),
-    );
+    } else {
+        (
+            "Launch & apply launches the game, finds its window, applies this area, and saves it to the profile.",
+            p.muted,
+        )
+    };
+    ui.label(RichText::new(hint).size(10.5).color(hint_color));
 }
 
 fn launch_panel(app: &mut BorderlessApp, ui: &mut Ui, p: &Palette) {

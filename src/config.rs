@@ -240,6 +240,16 @@ impl Favorite {
         true
     }
 
+    /// True when a saved executable path is recorded but is no longer on disk,
+    /// which means the profile is waiting for a re-detect.
+    pub fn executable_missing(&self) -> bool {
+        self.exe_path
+            .as_deref()
+            .map(str::trim)
+            .filter(|path| !path.is_empty())
+            .is_some_and(|path| !Path::new(path).is_file())
+    }
+
     pub fn target_label(&self) -> String {
         if !self.process.trim().is_empty() {
             self.process.trim().to_string()
@@ -585,6 +595,28 @@ mod tests {
         };
         assert!(favorite.matches("", "i.exe", Some(r"d:/games/icarus/bin/i.exe")));
         assert!(!favorite.matches("", "i.exe", Some(r"D:\Games\IcarusOld\i.exe")));
+    }
+
+    #[test]
+    fn executable_missing_only_for_paths_that_are_gone() {
+        let missing = Favorite {
+            exe_path: Some(r"C:\Games\Gone\gone.exe".into()),
+            ..Favorite::default()
+        };
+        assert!(missing.executable_missing());
+
+        let existing = Favorite {
+            exe_path: Some(
+                std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+                    .join("Cargo.toml")
+                    .to_string_lossy()
+                    .into_owned(),
+            ),
+            ..Favorite::default()
+        };
+        assert!(!existing.executable_missing());
+
+        assert!(!Favorite::default().executable_missing());
     }
 
     #[test]
