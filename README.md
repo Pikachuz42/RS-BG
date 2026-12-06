@@ -93,6 +93,9 @@ a window. Left-click the tray icon to restore it. With **Close button hides to
 tray** enabled (the default), the window X button hides the app instead of
 quitting; use tray **Exit** to quit.
 
+The tray menu also has **Restore all windows**, which restores every window
+managed in the current session.
+
 In **Settings**, enable **Start with Windows** to add Borderless to the current
 user's Run key. Enable **Start hidden in tray** to launch it with `--minimized`,
 so it appears only in the tray at sign-in. The startup entry points at the
@@ -108,6 +111,11 @@ does not create a second process.
 3. Choose its area.
 4. Press **Apply borderless**.
 5. Use **Restore** to return to the original style and position.
+
+**Restore all** restores every window managed in the session. **Restore &
+disable profile** restores the selected window and disables the profile that
+matches it, so it will not auto-apply again. To stop all auto-application
+temporarily, disable **Auto-apply matching profiles** in Settings.
 
 `Always on top` uses `HWND_TOPMOST`, so a full-monitor window covers the taskbar.
 `Remove menus` is permanent for that window session; the restore dialog warns
@@ -255,6 +263,10 @@ a launch, tray, or window-placement problem. The log is local and is not uploade
   Borderless retries for a few seconds; you can also press **Re-apply**. If the
   game forces exclusive fullscreen, use its own borderless/fullscreen mode.
   Window geometry cannot change the internal render resolution.
+- **I want to stop a profile from applying** — use **Restore & disable
+  profile** in the Windows tab, or disable the profile under Profiles. Restore
+  alone prevents re-application for that window in the current session, but a
+  restart creates a new window and the profile can apply again unless disabled.
 
 ## Packaging
 
@@ -264,10 +276,10 @@ Build the portable ZIP and installer with:
 .\release.ps1
 ```
 
-This runs the release build, creates `dist\Borderless-0.4.0-win64.zip`, compiles
+This runs the release build, creates `dist\Borderless-0.4.1-win64.zip`, compiles
 [`installer.iss`](installer.iss) with Inno Setup 6, and optionally signs the
 artifacts. The setup executable is written to
-`dist\Borderless-0.4.0-setup.exe`.
+`dist\Borderless-0.4.1-setup.exe`.
 
 If script execution is blocked by policy:
 

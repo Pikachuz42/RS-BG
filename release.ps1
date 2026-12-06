@@ -20,7 +20,7 @@ if (-not (Test-Path $iscc)) {
 if ($LASTEXITCODE -ne 0) { throw "Inno Setup compilation failed." }
 
 if ($env:BORDERLESS_SIGN_CERT) {
-    ./sign.ps1 -Files @("dist\Borderless-0.4.0-setup.exe")
+    ./sign.ps1 -Files @("dist\Borderless-0.4.1-setup.exe")
 }
 
 Write-Host "Release artifacts are in dist\."

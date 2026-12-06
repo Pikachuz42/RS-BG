@@ -22,12 +22,14 @@ use windows_sys::Win32::UI::WindowsAndMessaging::{
 const TRAY_ID: u32 = 1;
 const MENU_SHOW: usize = 1;
 const MENU_HIDE: usize = 2;
-const MENU_EXIT: usize = 3;
+const MENU_RESTORE_ALL: usize = 3;
+const MENU_EXIT: usize = 4;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum TrayEvent {
     Show,
     Hide,
+    RestoreAll,
     Exit,
 }
 
@@ -233,10 +235,12 @@ unsafe fn show_menu(hwnd: HWND, context: &TrayContext) {
     }
     let show = wide("Show Borderless");
     let hide = wide("Hide to tray");
+    let restore_all = wide("Restore all windows");
     let exit = wide("Exit");
     unsafe {
         AppendMenuW(menu, MF_STRING, MENU_SHOW, show.as_ptr());
         AppendMenuW(menu, MF_STRING, MENU_HIDE, hide.as_ptr());
+        AppendMenuW(menu, MF_STRING, MENU_RESTORE_ALL, restore_all.as_ptr());
         AppendMenuW(menu, MF_SEPARATOR, 0, null());
         AppendMenuW(menu, MF_STRING, MENU_EXIT, exit.as_ptr());
         let mut point: POINT = zeroed();
@@ -259,6 +263,9 @@ unsafe fn show_menu(hwnd: HWND, context: &TrayContext) {
             }
             MENU_HIDE => {
                 let _ = context.sender.send(TrayEvent::Hide);
+            }
+            MENU_RESTORE_ALL => {
+                let _ = context.sender.send(TrayEvent::RestoreAll);
             }
             MENU_EXIT => {
                 let _ = context.sender.send(TrayEvent::Exit);

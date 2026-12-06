@@ -1170,6 +1170,9 @@ impl BorderlessApp {
     }
 
     pub fn restore_key(&mut self, key: isize) {
+        if self.reapply.as_ref().is_some_and(|state| state.key == key) {
+            self.reapply = None;
+        }
         let Some(window) = self
             .windows
             .iter()
@@ -1201,6 +1204,47 @@ impl BorderlessApp {
                 self.snapshots.insert(key, snapshot);
                 self.log(error, StatusKind::Error);
             }
+        }
+    }
+
+    pub fn restore_all(&mut self) {
+        let keys: Vec<isize> = self.snapshots.keys().copied().collect();
+        if keys.is_empty() {
+            self.log("No managed windows to restore.", StatusKind::Info);
+            return;
+        }
+        self.reapply = None;
+        for key in keys {
+            self.restore_key(key);
+        }
+    }
+
+    pub fn matching_profile(&self, window: &WindowInfo) -> Option<usize> {
+        self.config().favorites.iter().position(|favorite| {
+            favorite.matches(&window.title, &window.process, window.exe_path.as_deref())
+        })
+    }
+
+    pub fn stop_managing_selected(&mut self) {
+        let Some(window) = self.selected_info().cloned() else {
+            return;
+        };
+        let mut disabled = None;
+        if let Some(index) = self.matching_profile(&window) {
+            if let Some(favorite) = self.config_file.config.favorites.get_mut(index) {
+                favorite.enabled = false;
+                disabled = Some(favorite.name.clone());
+            }
+            if let Err(error) = self.config_file.save() {
+                self.log(error, StatusKind::Error);
+            }
+        }
+        self.restore_key(window.key());
+        if let Some(name) = disabled {
+            self.log(
+                format!("Disabled profile '{name}'; it will not auto-apply again."),
+                StatusKind::Info,
+            );
         }
     }
 
@@ -1583,6 +1627,7 @@ impl BorderlessApp {
             match event {
                 TrayEvent::Show => self.show_window(ctx),
                 TrayEvent::Hide => self.hide_to_tray(ctx),
+                TrayEvent::RestoreAll => self.restore_all(),
                 TrayEvent::Exit => {
                     self.force_exit = true;
                     ctx.send_viewport_cmd(egui::ViewportCommand::Close);

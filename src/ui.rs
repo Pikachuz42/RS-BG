@@ -1171,6 +1171,24 @@ fn windows_main(app: &mut BorderlessApp, ui: &mut Ui, p: &Palette) {
                 app.restore_selected();
             }
             if ui
+                .add(ghost_button("Restore all", p))
+                .on_hover_text("Restore every window managed in this session")
+                .clicked()
+            {
+                app.restore_all();
+            }
+            let has_matching_profile = app.matching_profile(&window).is_some();
+            if has_matching_profile
+                && ui
+                    .add(secondary_button("Restore & disable profile", p))
+                    .on_hover_text(
+                        "Restore this window and stop its profile from auto-applying again",
+                    )
+                    .clicked()
+            {
+                app.stop_managing_selected();
+            }
+            if ui
                 .add(secondary_button(
                     if window.topmost {
                         "Unpin"
