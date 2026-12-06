@@ -177,7 +177,9 @@ impl BorderlessApp {
                     .send_viewport_cmd(egui::ViewportCommand::Visible(true));
             }
         }
-        if app.config_file.config.general.start_with_windows && !startup::is_enabled() {
+        if app.config_file.config.general.start_with_windows
+            && !startup::is_current(app.config_file.config.general.start_minimized)
+        {
             if let Err(error) =
                 startup::set_enabled(true, app.config_file.config.general.start_minimized)
             {
