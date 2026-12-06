@@ -562,6 +562,15 @@ fn library_main(app: &mut BorderlessApp, ui: &mut Ui, p: &Palette) {
         if ui.add(secondary_button("Save profile", p)).clicked() {
             app.save_library_profile();
         }
+        if ui
+            .add(secondary_button("Refresh exe", p))
+            .on_hover_text(
+                "Re-read the game's executable and update its profile. Applies the area if the game is running.",
+            )
+            .clicked()
+        {
+            app.refresh_game_executable();
+        }
         if ui.add(ghost_button("Open game folder", p)).clicked() {
             app.open_game_folder();
         }
@@ -584,7 +593,7 @@ fn library_main(app: &mut BorderlessApp, ui: &mut Ui, p: &Palette) {
     ui.add_space(6.0);
     ui.label(
         RichText::new(
-            "First launch: choose the game window once. Later launches use the saved profile.",
+            "Launch & apply finds the game window, applies this area, and saves it to the profile. Refresh exe re-reads it after a game update.",
         )
         .size(10.5)
         .color(p.muted),
