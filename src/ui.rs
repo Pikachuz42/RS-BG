@@ -605,11 +605,11 @@ fn launch_panel(app: &mut BorderlessApp, ui: &mut Ui, p: &Palette) {
             LaunchPhase::Waiting => {
                 ui.horizontal(|ui| {
                     ui.spinner();
-                    ui.label(
-                        RichText::new("Waiting for the game window...")
-                            .size(12.0)
-                            .color(p.muted),
-                    );
+                    let text = match &pending.detected {
+                        Some(process) => format!("Detected {process} — applying..."),
+                        None => "Waiting for the game window...".to_string(),
+                    };
+                    ui.label(RichText::new(text).size(12.0).color(p.muted));
                 });
             }
             LaunchPhase::ChooseWindow => {
