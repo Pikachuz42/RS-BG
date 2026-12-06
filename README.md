@@ -1,4 +1,4 @@
-# Borderless
+# Rust Borderless Gaming
 
 A modern, native Windows Borderless Gaming replacement, written in Rust.
 
