@@ -39,7 +39,8 @@ enabled = true
 toggle_foreground = "Ctrl+Alt+B"
 restore_foreground = "Ctrl+Alt+R"
 
-# Profiles match by executable name, title substring, or both.
+# Profiles match by executable name, title substring, or both. A profile with
+# no matcher matches windows started from its install folder.
 # Add entries in the app, or uncomment and edit this example:
 #
 # [[favorites]]

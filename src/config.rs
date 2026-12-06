@@ -1,7 +1,7 @@
 use serde::{Deserialize, Serialize};
 use std::env;
 use std::fs;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
 pub const CONFIG_TEMPLATE: &str = include_str!("../config.example.toml");
 
@@ -209,7 +209,18 @@ impl Favorite {
         let title_filter = self.title.trim();
         let path_filter = self.exe_path.as_deref().unwrap_or("").trim();
         if process_filter.is_empty() && title_filter.is_empty() && path_filter.is_empty() {
-            return false;
+            // Library profiles for Steam games have no process or executable
+            // until a window has been picked for them. Fall back to the game's
+            // install folder so such a profile still matches the game.
+            let Some(root) = self
+                .install_dir
+                .as_deref()
+                .map(str::trim)
+                .filter(|dir| !dir.is_empty())
+            else {
+                return false;
+            };
+            return exe_path.is_some_and(|candidate| path_is_under(candidate, Path::new(root)));
         }
         if !path_filter.is_empty() {
             let Some(candidate) = exe_path else {
@@ -232,10 +243,21 @@ impl Favorite {
     pub fn target_label(&self) -> String {
         if !self.process.trim().is_empty() {
             self.process.trim().to_string()
-        } else if let Some(appid) = self.appid {
-            format!("Steam app {appid}")
         } else if !self.title.trim().is_empty() {
             self.title.trim().to_string()
+        } else if let Some(dir) = self
+            .install_dir
+            .as_deref()
+            .map(str::trim)
+            .filter(|dir| !dir.is_empty())
+        {
+            let name = Path::new(dir)
+                .file_name()
+                .map(|name| name.to_string_lossy().into_owned())
+                .unwrap_or_else(|| dir.to_string());
+            format!("{name} folder")
+        } else if let Some(appid) = self.appid {
+            format!("Steam app {appid}")
         } else {
             "Any window".into()
         }
@@ -286,6 +308,22 @@ fn paths_equal(left: &str, right: &str) -> bool {
     let left = left.replace('/', "\\");
     let right = right.replace('/', "\\");
     left.eq_ignore_ascii_case(&right)
+}
+
+/// True when `path` is `root` itself or sits inside it, ignoring case and
+/// separators. Used to attach a profile to every window started from a game's
+/// install folder.
+pub(crate) fn path_is_under(path: &str, root: &Path) -> bool {
+    let path = path.replace('/', "\\").to_ascii_lowercase();
+    let root = root.to_string_lossy().replace('/', "\\");
+    let root = root.trim_end_matches('\\').to_ascii_lowercase();
+    if root.is_empty() {
+        return false;
+    }
+    path == root
+        || path
+            .strip_prefix(&root)
+            .is_some_and(|suffix| suffix.starts_with('\\'))
 }
 
 impl ManualGame {
@@ -514,6 +552,39 @@ mod tests {
     fn favorite_without_filters_never_matches() {
         let favorite = Favorite::default();
         assert!(!favorite.matches("Any Window", "any.exe", None));
+    }
+
+    #[test]
+    fn favorite_without_filters_matches_its_install_folder() {
+        // A Steam library profile has no process/exe until a window is picked.
+        let favorite = Favorite {
+            name: "Icarus".into(),
+            install_dir: Some(r"D:\SteamLibrary\steamapps\common\Icarus".into()),
+            ..Favorite::default()
+        };
+        let exe = r"d:\steamlibrary\steamapps\common\icarus\Icarus\Binaries\Win64\Icarus-Win64-Shipping.exe";
+        assert!(favorite.matches(
+            "Icarus-3.0.39.161024-Shipping-DangerousHorizons",
+            "Icarus-Win64-Shipping.exe",
+            Some(exe)
+        ));
+        assert!(!favorite.matches("Icarus", "Icarus-Win64-Shipping.exe", None));
+        assert!(!favorite.matches("Other", "other.exe", Some(r"C:\Games\Other\other.exe")));
+        assert!(!favorite.matches(
+            "Icarus",
+            "other.exe",
+            Some(r"D:\SteamLibrary\steamapps\common\Icarus2\other.exe")
+        ));
+    }
+
+    #[test]
+    fn install_folder_match_ignores_trailing_separator() {
+        let favorite = Favorite {
+            install_dir: Some(r"D:\Games\Icarus\".into()),
+            ..Favorite::default()
+        };
+        assert!(favorite.matches("", "i.exe", Some(r"d:/games/icarus/bin/i.exe")));
+        assert!(!favorite.matches("", "i.exe", Some(r"D:\Games\IcarusOld\i.exe")));
     }
 
     #[test]
