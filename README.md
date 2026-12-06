@@ -276,10 +276,10 @@ Build the portable ZIP and installer with:
 .\release.ps1
 ```
 
-This runs the release build, creates `dist\RustBorderless-0.4.2-win64.zip`, compiles
+This runs the release build, creates `dist\RustBorderless-0.4.3-win64.zip`, compiles
 [`installer.iss`](installer.iss) with Inno Setup 6, and optionally signs the
 artifacts. The setup executable is written to
-`dist\RustBorderless-0.4.2-setup.exe`.
+`dist\RustBorderless-0.4.3-setup.exe`.
 
 If script execution is blocked by policy:
 
