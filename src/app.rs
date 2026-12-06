@@ -550,6 +550,111 @@ impl BorderlessApp {
         self.dirty = false;
     }
 
+    /// Re-read the selected game's executable and write it into its profile.
+    ///
+    /// A running window is the best source and also gets the area applied; when
+    /// the game is not running the executable is resolved from the install
+    /// folder (the recorded path when it still exists).
+    pub fn refresh_game_executable(&mut self) {
+        let Some(game) = self.selected_game_info().cloned() else {
+            self.log("Select a game first.", StatusKind::Error);
+            return;
+        };
+        let profile_index = self.profile_for_game(&game);
+        let profile = profile_index
+            .and_then(|index| self.config().favorites.get(index))
+            .cloned();
+        let settings = self.library_edit.clone();
+
+        let candidates: Vec<WindowInfo> = self
+            .windows
+            .iter()
+            .filter(|window| !is_steam_window(window))
+            .filter(|window| {
+                profile.as_ref().is_some_and(|profile| {
+                    profile.matches(&window.title, &window.process, window.exe_path.as_deref())
+                }) || window
+                    .exe_path
+                    .as_deref()
+                    .is_some_and(|path| crate::config::path_is_under(path, &game.install_dir))
+            })
+            .cloned()
+            .collect();
+
+        if let Some(window) = pick_game_window(&candidates, &game.name, profile.as_ref()) {
+            let hwnd = window.hwnd;
+            let key = window.key();
+            let process = window.process.clone();
+            write_profile(
+                &mut self.config_file.config.favorites,
+                profile_index,
+                &game.name,
+                &game.id,
+                game.appid(),
+                &game.install_dir,
+                &window.process,
+                window.exe_path.clone(),
+                &settings,
+            );
+            self.config_file.config.normalize();
+            match self.config_file.save() {
+                Ok(()) => self.log(
+                    format!("Refreshed '{}' from the running {process}.", game.name),
+                    StatusKind::Success,
+                ),
+                Err(error) => {
+                    self.log(error, StatusKind::Error);
+                    return;
+                }
+            }
+            self.apply_to_window(hwnd, key, &settings, "Refreshed from running game");
+            return;
+        }
+
+        let recorded = profile
+            .as_ref()
+            .and_then(|profile| profile.exe_path.clone());
+        let Some(path) = resolve_game_executable(&game.install_dir, recorded.as_deref()) else {
+            self.log(
+                format!(
+                    "Start '{}' once so its window can be detected, or check its install folder.",
+                    game.name
+                ),
+                StatusKind::Error,
+            );
+            return;
+        };
+        let Some(process) = path
+            .file_name()
+            .map(|name| name.to_string_lossy().into_owned())
+        else {
+            self.log(
+                "Could not read the game executable name.",
+                StatusKind::Error,
+            );
+            return;
+        };
+        write_profile(
+            &mut self.config_file.config.favorites,
+            profile_index,
+            &game.name,
+            &game.id,
+            game.appid(),
+            &game.install_dir,
+            &process,
+            Some(path.to_string_lossy().into_owned()),
+            &settings,
+        );
+        self.config_file.config.normalize();
+        match self.config_file.save() {
+            Ok(()) => self.log(
+                format!("'{}' now uses {process}.", game.name),
+                StatusKind::Success,
+            ),
+            Err(error) => self.log(error, StatusKind::Error),
+        }
+    }
+
     pub fn open_add_game(&mut self) {
         self.manual_draft = ManualGame::default();
         self.manual_edit_index = None;
@@ -1723,17 +1828,42 @@ fn update_profile_for_window(
     window: &WindowInfo,
     favorites: &mut Vec<Favorite>,
 ) {
-    let settings = &pending.settings;
-    if let Some(index) = pending.profile_index {
+    write_profile(
+        favorites,
+        pending.profile_index,
+        &pending.game_name,
+        &pending.game_id,
+        pending.appid,
+        &pending.install_dir,
+        &window.process,
+        window.exe_path.clone(),
+        &pending.settings,
+    );
+}
+
+/// Create or update the profile that belongs to a game.
+#[allow(clippy::too_many_arguments)]
+fn write_profile(
+    favorites: &mut Vec<Favorite>,
+    profile_index: Option<usize>,
+    game_name: &str,
+    game_id: &str,
+    appid: Option<u32>,
+    install_dir: &Path,
+    process: &str,
+    exe_path: Option<String>,
+    settings: &WindowSettings,
+) {
+    if let Some(index) = profile_index {
         let Some(favorite) = favorites.get_mut(index) else {
             return;
         };
-        favorite.game_id = Some(pending.game_id.clone());
-        favorite.appid = pending.appid;
-        favorite.process = window.process.clone();
+        favorite.game_id = Some(game_id.to_string());
+        favorite.appid = appid;
+        favorite.process = process.to_string();
         favorite.title = String::new();
-        favorite.exe_path = window.exe_path.clone();
-        favorite.install_dir = Some(pending.install_dir.to_string_lossy().into_owned());
+        favorite.exe_path = exe_path;
+        favorite.install_dir = Some(install_dir.to_string_lossy().into_owned());
         favorite.area = settings.area.clone();
         favorite.width = settings.width;
         favorite.height = settings.height;
@@ -1747,13 +1877,13 @@ fn update_profile_for_window(
     }
 
     let mut favorite = Favorite {
-        name: pending.game_name.clone(),
-        process: window.process.clone(),
+        name: game_name.to_string(),
+        process: process.to_string(),
         title: String::new(),
-        game_id: Some(pending.game_id.clone()),
-        appid: pending.appid,
-        install_dir: Some(pending.install_dir.to_string_lossy().into_owned()),
-        exe_path: window.exe_path.clone(),
+        game_id: Some(game_id.to_string()),
+        appid,
+        install_dir: Some(install_dir.to_string_lossy().into_owned()),
+        exe_path,
         area: settings.area.clone(),
         width: settings.width,
         height: settings.height,
@@ -1769,6 +1899,82 @@ fn update_profile_for_window(
     favorites.push(favorite);
 }
 
+/// The game's own executable: the recorded path when it still exists,
+/// otherwise the best candidate found in the install folder.
+pub(crate) fn resolve_game_executable(
+    install_dir: &Path,
+    recorded: Option<&str>,
+) -> Option<PathBuf> {
+    if let Some(recorded) = recorded {
+        let path = Path::new(recorded);
+        if path.is_file() {
+            return Some(path.to_path_buf());
+        }
+    }
+    let mut executables = Vec::new();
+    collect_executables(install_dir, &mut executables, 0);
+    executables
+        .into_iter()
+        .filter(|path| !is_helper_executable(path))
+        .max_by_key(|path| {
+            (
+                is_shipping_executable(path),
+                path.metadata().map(|metadata| metadata.len()).unwrap_or(0),
+            )
+        })
+}
+
+fn collect_executables(dir: &Path, found: &mut Vec<PathBuf>, depth: u32) {
+    const MAX_DEPTH: u32 = 6;
+    const MAX_EXECUTABLES: usize = 400;
+    if depth > MAX_DEPTH || found.len() >= MAX_EXECUTABLES {
+        return;
+    }
+    let Ok(entries) = std::fs::read_dir(dir) else {
+        return;
+    };
+    for entry in entries.flatten() {
+        let path = entry.path();
+        if path.is_dir() {
+            collect_executables(&path, found, depth + 1);
+        } else if path
+            .extension()
+            .is_some_and(|extension| extension.eq_ignore_ascii_case("exe"))
+        {
+            found.push(path);
+        }
+    }
+}
+
+fn is_shipping_executable(path: &Path) -> bool {
+    path.file_name().is_some_and(|name| {
+        name.to_string_lossy()
+            .to_ascii_lowercase()
+            .ends_with("shipping.exe")
+    })
+}
+
+fn is_helper_executable(path: &Path) -> bool {
+    path.file_name()
+        .is_some_and(|name| is_helper_process_name(&name.to_string_lossy()))
+}
+
+/// Process names that belong to launchers, installers, or crash handlers.
+fn is_helper_process_name(name: &str) -> bool {
+    let name = name.to_ascii_lowercase();
+    name.contains("crashreport")
+        || name.contains("crashpad")
+        || name.contains("werfault")
+        || name.contains("unitycrashhandler")
+        || name.contains("launcher")
+        || name.contains("unins")
+        || name.contains("dxsetup")
+        || name.contains("vcredist")
+        || name.contains("easyanticheat")
+        || name.contains("battleye")
+        || name.contains("cefsubprocess")
+}
+
 fn is_steam_window(window: &WindowInfo) -> bool {
     matches!(
         window.process.to_ascii_lowercase().as_str(),
@@ -1779,14 +1985,8 @@ fn is_steam_window(window: &WindowInfo) -> bool {
 /// Windows that belong to a launcher, updater, or crash handler rather than to
 /// the running game. They are shown in the manual list but never auto-picked.
 fn is_helper_window(window: &WindowInfo) -> bool {
-    let process = window.process.to_ascii_lowercase();
-    let title = window.title.to_ascii_lowercase();
-    process.contains("crashreport")
-        || process.contains("crashpad")
-        || process.contains("werfault")
-        || process.contains("unitycrashhandler")
-        || process.contains("launcher")
-        || title.contains("crash reporter")
+    is_helper_process_name(&window.process)
+        || window.title.to_ascii_lowercase().contains("crash reporter")
 }
 
 /// Pick the window most likely to be the launched game.
@@ -1828,7 +2028,10 @@ fn detection_score(window: &WindowInfo, game_name: &str, profile: Option<&Favori
 
 #[cfg(test)]
 mod tests {
-    use super::{detection_score, pick_game_window, update_profile_for_window, PendingLaunch};
+    use super::{
+        detection_score, pick_game_window, resolve_game_executable, update_profile_for_window,
+        PendingLaunch,
+    };
     use crate::config::{Favorite, WindowArea, WindowSettings};
     use crate::geometry::Rect;
     use crate::win::WindowInfo;
@@ -1984,5 +2187,57 @@ mod tests {
             Some(r"D:\SteamLibrary\steamapps\common\Icarus")
         );
         assert!(favorites[0].enabled);
+    }
+
+    fn scratch_dir(name: &str) -> PathBuf {
+        PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+            .join("target")
+            .join(format!("{name}-{}", std::process::id()))
+    }
+
+    #[test]
+    fn resolves_the_game_executable_from_the_install_folder() {
+        let root = scratch_dir("borderless-exe-test");
+        let _ = std::fs::remove_dir_all(&root);
+        std::fs::create_dir_all(root.join("Binaries").join("Win64")).expect("create tree");
+        std::fs::write(root.join("Game.exe"), b"shim").expect("write");
+        std::fs::write(
+            root.join("Binaries")
+                .join("Win64")
+                .join("Game-Win64-Shipping.exe"),
+            b"game-binary",
+        )
+        .expect("write");
+        std::fs::write(root.join("CrashReportClient.exe"), b"crash").expect("write");
+
+        let resolved = resolve_game_executable(&root, None).expect("an executable");
+        assert!(resolved.ends_with("Game-Win64-Shipping.exe"));
+
+        // A recorded path that still exists wins over the scan.
+        let recorded = root.join("Game.exe");
+        assert_eq!(
+            resolve_game_executable(&root, Some(recorded.to_str().expect("utf8"))).as_deref(),
+            Some(recorded.as_path())
+        );
+
+        // A recorded path that disappeared falls back to the scan.
+        let missing = root.join("Moved.exe");
+        let resolved = resolve_game_executable(&root, Some(missing.to_str().expect("utf8")))
+            .expect("an executable");
+        assert!(resolved.ends_with("Game-Win64-Shipping.exe"));
+
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn resolve_ignores_helpers_and_empty_folders() {
+        let root = scratch_dir("borderless-exe-helpers");
+        let _ = std::fs::remove_dir_all(&root);
+        std::fs::create_dir_all(&root).expect("create tree");
+        std::fs::write(root.join("CrashReportClient.exe"), b"crash").expect("write");
+        std::fs::write(root.join("Uninstall.exe"), b"unins").expect("write");
+        assert!(resolve_game_executable(&root, None).is_none());
+        assert!(resolve_game_executable(&root.join("missing"), None).is_none());
+        let _ = std::fs::remove_dir_all(&root);
     }
 }
