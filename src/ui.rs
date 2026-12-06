@@ -173,7 +173,7 @@ fn top_bar(app: &mut BorderlessApp, root: &mut Ui, p: &Palette) {
                 ui.add_space(12.0);
                 ui.vertical(|ui| {
                     ui.label(
-                        RichText::new("Borderless")
+                        RichText::new("RustBorderless")
                             .size(21.0)
                             .strong()
                             .color(p.text),
@@ -188,7 +188,7 @@ fn top_bar(app: &mut BorderlessApp, root: &mut Ui, p: &Palette) {
                 ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                     if ui
                         .add(ghost_button("Hide", p))
-                        .on_hover_text("Hide the Borderless window without closing it")
+                        .on_hover_text("Hide the RustBorderless window without closing it")
                         .clicked()
                     {
                         app.hide_to_tray(ui.ctx());
@@ -436,7 +436,7 @@ fn library_main(app: &mut BorderlessApp, ui: &mut Ui, p: &Palette) {
             ui,
             p,
             "Build your game library",
-            "Borderless reads installed Steam and Riot games locally. Pick one to configure its launch area.",
+            "RustBorderless reads installed Steam and Riot games locally. Pick one to configure its launch area.",
             "Refresh game library",
             || app.reload_library(),
         );
@@ -996,7 +996,7 @@ fn windows_main(app: &mut BorderlessApp, ui: &mut Ui, p: &Palette) {
             ui,
             p,
             "Select a window",
-            "Pick a running game or application from the left. Borderless will remove its frame and fit it to the monitor.",
+            "Pick a running game or application from the left. RustBorderless will remove its frame and fit it to the monitor.",
             "Refresh windows",
             || app.refresh_windows(),
         );
@@ -1123,7 +1123,7 @@ fn windows_main(app: &mut BorderlessApp, ui: &mut Ui, p: &Palette) {
             ui.add_space(6.0);
             ui.label(
                 RichText::new(
-                    "System effects are restored when the window is restored or Borderless exits.",
+                    "System effects are restored when the window is restored or RustBorderless exits.",
                 )
                 .size(11.0)
                 .color(p.muted),
@@ -1534,7 +1534,7 @@ fn settings_main(app: &mut BorderlessApp, ui: &mut Ui, p: &Palette) {
                             &mut app.config_file.config.general.start_minimized,
                             "Start hidden in tray",
                         ))
-                        .on_hover_text("Used when Borderless is started by Windows")
+                        .on_hover_text("Used when RustBorderless is started by Windows")
                         .changed()
                     {
                         changed = true;
@@ -1777,7 +1777,7 @@ fn settings_main(app: &mut BorderlessApp, ui: &mut Ui, p: &Palette) {
     ui.add_space(14.0);
     ui.label(
         RichText::new(format!(
-            "Borderless {}  |  GPL-2.0-or-later  |  Built with Rust and egui",
+            "RustBorderless {}  |  GPL-2.0-or-later  |  Built with Rust and egui",
             env!("CARGO_PKG_VERSION")
         ))
         .size(10.5)
@@ -2539,20 +2539,20 @@ fn modals(app: &mut BorderlessApp, ctx: &egui::Context, p: &Palette) {
 
     if app.show_about {
         let mut open = true;
-        egui::Window::new("About Borderless")
+        egui::Window::new("About RustBorderless")
             .collapsible(false)
             .resizable(false)
             .anchor(Align2::CENTER_CENTER, Vec2::ZERO)
             .open(&mut open)
             .show(ctx, |ui| {
                 ui.label(
-                    RichText::new("Borderless")
+                    RichText::new("RustBorderless")
                         .size(22.0)
                         .strong()
                         .color(p.text),
                 );
                 ui.label(
-                    RichText::new("A clean, fast Borderless Gaming replacement for Windows.")
+                    RichText::new("A clean, fast borderless-window tool for Windows.")
                         .size(12.0)
                         .color(p.muted),
                 );

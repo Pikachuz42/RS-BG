@@ -1,7 +1,7 @@
 param(
     [string[]]$Files = @(
         "target\release\borderless.exe",
-        "dist\Borderless-0.4.1-setup.exe"
+        "dist\RustBorderless-0.4.2-setup.exe"
     )
 )
 

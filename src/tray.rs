@@ -87,7 +87,7 @@ struct TrayContext {
 fn tray_thread(ctx: egui::Context, sender: Sender<TrayEvent>, init: Sender<Result<isize, String>>) {
     unsafe {
         let class_name = wide("BorderlessTrayWindow");
-        let title = wide("Borderless");
+        let title = wide("RustBorderless");
         let module = GetModuleHandleW(null());
         const ICON_BYTES: &[u8] = include_bytes!("../assets/icon.ico");
         let app_icon = CreateIconFromResourceEx(
@@ -152,7 +152,7 @@ fn tray_thread(ctx: egui::Context, sender: Sender<TrayEvent>, init: Sender<Resul
         nid.uFlags = NIF_MESSAGE | NIF_ICON | NIF_TIP;
         nid.uCallbackMessage = WM_APP + 1;
         nid.hIcon = icon;
-        let tip = wide("Borderless - window control");
+        let tip = wide("RustBorderless - window control");
         for (target, source) in nid.szTip.iter_mut().zip(tip.iter()) {
             *target = *source;
         }
@@ -233,7 +233,7 @@ unsafe fn show_menu(hwnd: HWND, context: &TrayContext) {
     if menu.is_null() {
         return;
     }
-    let show = wide("Show Borderless");
+    let show = wide("Show RustBorderless");
     let hide = wide("Hide to tray");
     let restore_all = wide("Restore all windows");
     let exit = wide("Exit");

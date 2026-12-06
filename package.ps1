@@ -1,11 +1,11 @@
 param(
-    [string]$Version = "0.4.1"
+    [string]$Version = "0.4.2"
 )
 
 $ErrorActionPreference = "Stop"
 $root = $PSScriptRoot
 $dist = Join-Path $root "dist"
-$stage = Join-Path $dist "Borderless"
+$stage = Join-Path $dist "RustBorderless"
 
 Push-Location $root
 try {
@@ -25,7 +25,7 @@ try {
     Copy-Item "config.example.toml" $stage
     Copy-Item "screenshot.png" $stage
 
-    $zip = Join-Path $dist "Borderless-$Version-win64.zip"
+    $zip = Join-Path $dist "RustBorderless-$Version-win64.zip"
     if (Test-Path $zip) {
         Remove-Item -Force $zip
     }

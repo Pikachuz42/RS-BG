@@ -1,17 +1,17 @@
-#define AppName "Borderless"
-#define AppVersion "0.4.1"
+#define AppName "RustBorderless"
+#define AppVersion "0.4.2"
 #define AppExe "borderless.exe"
 
 [Setup]
 AppId={{A8F0E1D4-4A0A-4A4E-9A0F-6B2C2E8D2A11}
 AppName={#AppName}
 AppVersion={#AppVersion}
-AppPublisher=Borderless
+AppPublisher=RustBorderless
 DefaultDirName={autopf}\{#AppName}
 DefaultGroupName={#AppName}
 DisableProgramGroupPage=yes
 OutputDir=dist
-OutputBaseFilename=Borderless-{#AppVersion}-setup
+OutputBaseFilename=RustBorderless-{#AppVersion}-setup
 Compression=lzma2
 SolidCompression=yes
 WizardStyle=modern
@@ -30,7 +30,7 @@ Name: "english"; MessagesFile: "compiler:Default.isl"
 Name: "desktopicon"; Description: "Create a desktop shortcut"; GroupDescription: "Additional icons:"
 
 [Registry]
-Root: HKCU; Subkey: "Software\Microsoft\Windows\CurrentVersion\Run"; ValueType: none; ValueName: "Borderless"; Flags: uninsdeletevalue
+Root: HKCU; Subkey: "Software\Microsoft\Windows\CurrentVersion\Run"; ValueType: none; ValueName: "RustBorderless"; Flags: uninsdeletevalue
 
 [Files]
 Source: "target\release\{#AppExe}"; DestDir: "{app}"; Flags: ignoreversion

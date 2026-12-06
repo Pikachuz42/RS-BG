@@ -39,14 +39,14 @@ fn main() -> eframe::Result<()> {
         viewport: eframe::egui::ViewportBuilder::default()
             .with_inner_size([1180.0, 1000.0])
             .with_min_inner_size([920.0, 620.0])
-            .with_title("Borderless")
+            .with_title("RustBorderless")
             .with_visible(!start_minimized)
             .with_icon(app_icon()),
         ..Default::default()
     };
 
     eframe::run_native(
-        "Borderless",
+        "RustBorderless",
         options,
         Box::new(move |cc| Ok(Box::new(app::BorderlessApp::new(cc, start_minimized)))),
     )
@@ -115,6 +115,6 @@ fn app_icon() -> eframe::egui::IconData {
 
 #[cfg(not(windows))]
 fn main() {
-    eprintln!("Borderless requires Windows.");
+    eprintln!("RustBorderless requires Windows.");
     std::process::exit(1);
 }

@@ -114,7 +114,7 @@ pub fn own_main_window() -> Option<HWND> {
         if window_class(hwnd) == "BorderlessTrayWindow" {
             return 1;
         }
-        if window_title(hwnd) == "Borderless" {
+        if window_title(hwnd) == "RustBorderless" {
             context.found = Some(hwnd);
             return 0;
         }
@@ -229,7 +229,7 @@ pub fn claim_single_instance() -> bool {
             CloseHandle(handle);
         }
         let class = wide("Window Class");
-        let title = wide("Borderless");
+        let title = wide("RustBorderless");
         let hwnd = unsafe { FindWindowW(class.as_ptr(), title.as_ptr()) };
         if !hwnd.is_null() {
             unsafe {
@@ -240,7 +240,7 @@ pub fn claim_single_instance() -> bool {
                 SetForegroundWindow(hwnd);
             }
         } else {
-            show_message("Borderless is already running.");
+            show_message("RustBorderless is already running.");
         }
         false
     } else {
@@ -250,7 +250,7 @@ pub fn claim_single_instance() -> bool {
 
 fn show_message(text: &str) {
     let text = wide(text);
-    let title = wide("Borderless");
+    let title = wide("RustBorderless");
     unsafe {
         MessageBoxW(
             std::ptr::null_mut(),
@@ -395,7 +395,7 @@ pub fn apply(
         || (options.strip_extra_styles && ex_style_after & EXTRA_STYLES != 0)
     {
         return Err(
-            "Windows refused the style change. Run Borderless at the same integrity level as the game."
+            "Windows refused the style change. Run RustBorderless at the same integrity level as the game."
                 .into(),
         );
     }

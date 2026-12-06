@@ -1,4 +1,4 @@
-# Borderless - configuration
+# RustBorderless - configuration
 #
 # This file is created on first launch. Edit it with the app or by hand.
 # Settings changed in the UI are written here when you press Save or exit.
@@ -10,7 +10,7 @@ theme = "dark"          # "dark" or "light"
 refresh_ms = 1500       # how often the window list refreshes
 auto_apply = false      # apply matching profiles automatically
 confirm_restore = true  # ask before restoring a window
-start_with_windows = false  # add Borderless to the current user's Run key
+start_with_windows = false  # add RustBorderless to the current user's Run key
 start_minimized = false     # start hidden in the tray
 close_to_tray = true        # close button hides instead of exiting
 

@@ -841,7 +841,7 @@ impl BorderlessApp {
             let _ = std::fs::create_dir_all(parent);
         }
         if !path.exists() {
-            let _ = std::fs::write(&path, "Borderless diagnostics log\n");
+            let _ = std::fs::write(&path, "RustBorderless diagnostics log\n");
         }
         if let Err(error) = Command::new("notepad.exe").arg(&path).spawn() {
             self.log(format!("Could not open log: {error}"), StatusKind::Error);
@@ -855,7 +855,7 @@ impl BorderlessApp {
             .map(|game| format!("{} ({})", game.name, game.id))
             .unwrap_or_else(|| "none".into());
         format!(
-            "Borderless {version}\nConfig: {}\nLog: {}\nWindows: {}\nSelected game: {}\nStartup: {} (hidden: {})\nClose to tray: {}\nLast status: {:?} {}",
+            "RustBorderless {version}\nConfig: {}\nLog: {}\nWindows: {}\nSelected game: {}\nStartup: {} (hidden: {})\nClose to tray: {}\nLast status: {:?} {}",
             self.config_file.path.display(),
             Self::log_path().display(),
             self.windows.len(),

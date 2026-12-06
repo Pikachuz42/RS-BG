@@ -1,10 +1,10 @@
-# Rust Borderless Gaming
+# RustBorderless
 
-A modern, native Windows Borderless Gaming replacement, written in Rust.
+A modern, native borderless-window tool for Windows, written in Rust.
 
-![Borderless](screenshot.png)
+![RustBorderless](screenshot.png)
 
-Borderless removes a game's window frame, places it in a chosen monitor area,
+RustBorderless removes a game's window frame, places it in a chosen monitor area,
 and can keep it above the taskbar. It reads installed **Steam** and **Riot**
 games, shows their local cover art, can launch a game and apply its profile when
 the game window appears, and falls back to a normal running-window picker for
@@ -75,7 +75,7 @@ cargo test -- --ignored --test-threads=1
 
 Riot games with a known game process are configured automatically on launch.
 For Steam games, the first launch asks which new window belongs to the game and
-saves that choice as a profile. On later launches Borderless applies the profile
+saves that choice as a profile. On later launches RustBorderless applies the profile
 automatically. If a launcher appears first, pick the actual game window; the
 profile is updated.
 
@@ -88,7 +88,7 @@ renders 16:9 into a 21:9 window may still stretch or letterbox.
 
 ### Tray and startup
 
-Use **Hide** in the header, or the tray menu, to keep Borderless running without
+Use **Hide** in the header, or the tray menu, to keep RustBorderless running without
 a window. Left-click the tray icon to restore it. With **Close button hides to
 tray** enabled (the default), the window X button hides the app instead of
 quitting; use tray **Exit** to quit.
@@ -96,7 +96,7 @@ quitting; use tray **Exit** to quit.
 The tray menu also has **Restore all windows**, which restores every window
 managed in the current session.
 
-In **Settings**, enable **Start with Windows** to add Borderless to the current
+In **Settings**, enable **Start with Windows** to add RustBorderless to the current
 user's Run key. Enable **Start hidden in tray** to launch it with `--minimized`,
 so it appears only in the tray at sign-in. The startup entry points at the
 executable that is currently running.
@@ -124,7 +124,7 @@ layering, and similar extended styles. Turn it off if a particular game
 misbehaves.
 
 `Hide taskbar` and `Hide cursor` are system-wide effects. They are restored when
-the window is restored or Borderless exits. A crash-recovery marker also
+the window is restored or RustBorderless exits. A crash-recovery marker also
 restores a taskbar left hidden by an interrupted session. `Mute in background`
 mutes the game's audio session whenever it is not the foreground window.
 
@@ -136,7 +136,7 @@ mutes the game's audio session whenever it is not the foreground window.
 | League of Legends | `League of Legends.exe` | Borderless or Windowed |
 | Teamfight Tactics | `TFTClient-Win64-Shipping.exe` | Borderless or Windowed |
 
-VALORANT uses Vanguard and may force exclusive fullscreen. Borderless can only
+VALORANT uses Vanguard and may force exclusive fullscreen. RustBorderless can only
 change the Windows window; it cannot override a game that owns the display
 exclusively. Set the in-game display mode first, then apply the profile. The
 League profile intentionally targets the in-game process, not `LeagueClient.exe`.
@@ -153,7 +153,7 @@ combinations such as `Ctrl+Shift+B`, `Alt+F10`, or `Win+Alt+R`.
 
 ## Configuration
 
-On first launch, Borderless writes the template in
+On first launch, RustBorderless writes the template in
 [`config.example.toml`](config.example.toml) to:
 
 ```text
@@ -224,7 +224,7 @@ Set `BORDERLESS_CONFIG` to use a different file, for example for a portable setu
 
 ## Diagnostics
 
-Borderless writes a rotating log to:
+RustBorderless writes a rotating log to:
 
 ```text
 %APPDATA%\Borderless\borderless.log
@@ -236,7 +236,7 @@ a launch, tray, or window-placement problem. The log is local and is not uploade
 ## Troubleshooting
 
 - **"Windows refused the style change"** — Windows blocks a lower-integrity
-  process from changing a higher-integrity window. Run Borderless at the same
+  process from changing a higher-integrity window. Run RustBorderless at the same
   elevation as the game (both normal, or both elevated).
 - **A hotkey does not work** — another application may own that combination.
   Pick another one under **Settings → Hotkeys** and press **Apply hotkeys**.
@@ -244,23 +244,23 @@ a launch, tray, or window-placement problem. The log is local and is not uploade
   enabled. If the game misbehaves with it, disable it and try again.
 - **Menus disappeared** — menu removal is permanent for the current window
   session; use it only when you do not need the game's menu bar.
-- **Steam library is empty** — Borderless reads local Steam manifests. Start
+- **Steam library is empty** — RustBorderless reads local Steam manifests. Start
   Steam once, install a game, then press **Refresh**. It does not use the Steam
   Web API.
 - **Launch & apply picks a launcher** — use the window picker and select the real
   game window. The profile is updated to that process.
 - **Riot library is empty** — start Riot Client once and make sure the game is
-  installed under `C:\Riot Games`. Borderless reads the local Riot metadata and
+  installed under `C:\Riot Games`. RustBorderless reads the local Riot metadata and
   does not use the Riot API.
 - **VALORANT does not keep the area** — Vanguard and exclusive fullscreen can
   override external window changes. Set VALORANT to **Windowed Fullscreen** or
   **Windowed** in-game first.
 - **Tray icon seems missing** — Windows may hide new tray icons in the overflow
-  panel. Open the tray overflow and pin Borderless.
+  panel. Open the tray overflow and pin RustBorderless.
 - **The X button does not exit** — **Close button hides to tray** is enabled by
   default. Use tray **Exit**, or disable the setting.
 - **The game ignores the area** — some games reset their window after startup.
-  Borderless retries for a few seconds; you can also press **Re-apply**. If the
+  RustBorderless retries for a few seconds; you can also press **Re-apply**. If the
   game forces exclusive fullscreen, use its own borderless/fullscreen mode.
   Window geometry cannot change the internal render resolution.
 - **I want to stop a profile from applying** — use **Restore & disable
@@ -276,10 +276,10 @@ Build the portable ZIP and installer with:
 .\release.ps1
 ```
 
-This runs the release build, creates `dist\Borderless-0.4.1-win64.zip`, compiles
+This runs the release build, creates `dist\RustBorderless-0.4.2-win64.zip`, compiles
 [`installer.iss`](installer.iss) with Inno Setup 6, and optionally signs the
 artifacts. The setup executable is written to
-`dist\Borderless-0.4.1-setup.exe`.
+`dist\RustBorderless-0.4.2-setup.exe`.
 
 If script execution is blocked by policy:
 
@@ -336,6 +336,9 @@ uploaded from each green run. The workflow is
 
 GPL-2.0-or-later. See [LICENSE](LICENSE).
 
-Borderless is inspired by the original
+RustBorderless is inspired by the original
 [Borderless Gaming](https://github.com/Codeusa/Borderless-Gaming) by AndrewMD5.
 This is an independent Rust implementation; no C# source was copied.
+
+RustBorderless is not affiliated with, endorsed by, or sponsored by Borderless
+Gaming or its author.
