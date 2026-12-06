@@ -17,7 +17,7 @@ eframe = { version = "0.38", default-features = false, features = [
 serde = { version = "1", features = ["derive"] }
 toml = "1"
 image = { version = "0.25", default-features = false, features = ["ico", "jpeg", "png"] }
-windows = { version = "0.62", features = [
+windows = { version = "0.101", features = [
     "Win32_Foundation",
     "Win32_Media_Audio",
     "Win32_System_Com",
