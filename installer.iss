@@ -36,6 +36,10 @@ Root: HKCU; Subkey: "Software\Microsoft\Windows\CurrentVersion\Run"; ValueType: 
 Source: "target\release\{#AppExe}"; DestDir: "{app}"; Flags: ignoreversion
 Source: "README.md"; DestDir: "{app}"; Flags: ignoreversion
 Source: "LICENSE"; DestDir: "{app}"; Flags: ignoreversion
+Source: "SECURITY.md"; DestDir: "{app}"; Flags: ignoreversion
+Source: "CONTRIBUTING.md"; DestDir: "{app}"; Flags: ignoreversion
+Source: "CODE_OF_CONDUCT.md"; DestDir: "{app}"; Flags: ignoreversion
+Source: "THIRD_PARTY_NOTICES.md"; DestDir: "{app}"; Flags: ignoreversion
 Source: "config.example.toml"; DestDir: "{app}"; Flags: ignoreversion
 Source: "screenshot.png"; DestDir: "{app}"; Flags: ignoreversion
 

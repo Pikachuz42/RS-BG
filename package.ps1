@@ -22,6 +22,10 @@ try {
     Copy-Item "target\release\borderless.exe" $stage
     Copy-Item "README.md" $stage
     Copy-Item "LICENSE" $stage
+    Copy-Item "SECURITY.md" $stage
+    Copy-Item "CONTRIBUTING.md" $stage
+    Copy-Item "CODE_OF_CONDUCT.md" $stage
+    Copy-Item "THIRD_PARTY_NOTICES.md" $stage
     Copy-Item "config.example.toml" $stage
     Copy-Item "screenshot.png" $stage
 

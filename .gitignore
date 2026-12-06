@@ -1,5 +1,10 @@
 /target
 /dist
 /demo-config.toml
+/config.toml
+*.log
+*.pfx
+*.cer
+*.key
 /screenshot-*.png
 !screenshot.png

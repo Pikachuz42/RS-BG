@@ -1,0 +1,48 @@
+name: Bug report
+description: Report a reproducible problem with RustBorderless
+title: "[Bug] "
+labels: ["bug"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Do not include tokens, personal config files, or unredacted paths.
+        Security problems should be reported privately under the Security tab.
+  - type: input
+    id: version
+    attributes:
+      label: RustBorderless version
+      placeholder: 0.4.2
+    validations:
+      required: true
+  - type: input
+    id: windows
+    attributes:
+      label: Windows version
+      placeholder: Windows 11 24H2
+    validations:
+      required: true
+  - type: textarea
+    id: steps
+    attributes:
+      label: Reproduction steps
+      description: What did you do, and what happened?
+    validations:
+      required: true
+  - type: textarea
+    id: expected
+    attributes:
+      label: Expected behavior
+    validations:
+      required: true
+  - type: textarea
+    id: logs
+    attributes:
+      label: Relevant log lines
+      description: Settings -> Diagnostics -> Copy diagnostics, with personal paths redacted.
+      render: text
+  - type: input
+    id: monitor
+    attributes:
+      label: Monitor layout and scaling
+      placeholder: 5120x1440 @ 100%, one display

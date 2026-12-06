@@ -332,6 +332,19 @@ uploaded from each green run. The workflow is
 | `release.ps1` | Build, package, installer, signing |
 | `.github/workflows/ci.yml` | Windows CI and artifacts |
 
+## Contributing and security
+
+See [CONTRIBUTING.md](CONTRIBUTING.md) for build/test and PR expectations.
+Report security issues privately through the repository's **Security** tab; see
+[SECURITY.md](SECURITY.md).
+
+## Compatibility and risk
+
+RustBorderless changes window styles and positions for games and applications.
+Some games, launchers, or anti-cheat systems may reject, reset, or flag external
+window changes. Use it at your own risk and follow each game's terms of service.
+The software is provided without warranty under the GPL.
+
 ## License
 
 GPL-2.0-or-later. See [LICENSE](LICENSE).
