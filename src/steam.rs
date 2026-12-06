@@ -134,6 +134,7 @@ fn parse_manifest(appid: u32, library: &Path, text: &str, root: &Path) -> Option
         source: GameSource::Steam { appid },
         process: String::new(),
         install_dir,
+        exe_path: None,
         size_on_disk,
         icon: find_steam_cover(root, appid),
     })

@@ -51,6 +51,7 @@ pub fn discover_games() -> Vec<Game> {
             },
             process: process.to_string(),
             install_dir,
+            exe_path: None,
             size_on_disk: 0,
             icon,
         });
@@ -65,11 +66,17 @@ pub fn launch(product: &str) -> Result<(), String> {
         "Riot Client was not found. Start Riot Client once, then try again.".to_string()
     })?;
     Command::new(client)
-        .arg(format!("--launch-product={product}"))
-        .arg("--launch-patchline=live")
+        .args(launch_args(product))
         .spawn()
         .map(|_| ())
         .map_err(|error| format!("Could not start Riot Client: {error}"))
+}
+
+pub fn launch_args(product: &str) -> [String; 2] {
+    [
+        format!("--launch-product={product}"),
+        "--launch-patchline=live".to_string(),
+    ]
 }
 
 fn known_product(product: &str) -> Option<(&'static str, &'static str)> {
@@ -182,7 +189,7 @@ fn quoted_value(line: &str) -> Option<String> {
 
 #[cfg(test)]
 mod tests {
-    use super::{field, known_product};
+    use super::{field, known_product, launch_args};
 
     #[test]
     fn parses_install_path() {
@@ -193,6 +200,17 @@ mod tests {
         assert_eq!(
             field(text, "product_install_full_path").as_deref(),
             Some("C:/Riot Games/VALORANT/live")
+        );
+    }
+
+    #[test]
+    fn builds_riot_launch_args() {
+        assert_eq!(
+            launch_args("valorant"),
+            [
+                "--launch-product=valorant".to_string(),
+                "--launch-patchline=live".to_string()
+            ]
         );
     }
 

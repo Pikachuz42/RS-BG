@@ -2,8 +2,16 @@ use std::path::{Path, PathBuf};
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum GameSource {
-    Steam { appid: u32 },
-    Riot { product: String },
+    Steam {
+        appid: u32,
+    },
+    Riot {
+        product: String,
+    },
+    Manual {
+        executable: String,
+        args: Vec<String>,
+    },
 }
 
 #[derive(Clone, Debug)]
@@ -13,6 +21,7 @@ pub struct Game {
     pub source: GameSource,
     pub process: String,
     pub install_dir: PathBuf,
+    pub exe_path: Option<String>,
     pub size_on_disk: u64,
     pub icon: Option<PathBuf>,
 }
@@ -21,7 +30,7 @@ impl Game {
     pub fn appid(&self) -> Option<u32> {
         match self.source {
             GameSource::Steam { appid } => Some(appid),
-            GameSource::Riot { .. } => None,
+            GameSource::Riot { .. } | GameSource::Manual { .. } => None,
         }
     }
 
@@ -29,6 +38,7 @@ impl Game {
         match self.source {
             GameSource::Steam { .. } => "Steam",
             GameSource::Riot { .. } => "Riot",
+            GameSource::Manual { .. } => "Manual",
         }
     }
 
@@ -36,7 +46,48 @@ impl Game {
         match &self.source {
             GameSource::Steam { appid } => format!("App {appid}"),
             GameSource::Riot { product } => product.replace('_', " "),
+            GameSource::Manual { executable, .. } => Path::new(executable)
+                .file_name()
+                .map(|name| name.to_string_lossy().into_owned())
+                .unwrap_or_else(|| "Custom".into()),
         }
+    }
+
+    pub fn manual(entry: &crate::config::ManualGame) -> Option<Self> {
+        if entry.executable.trim().is_empty() {
+            return None;
+        }
+        let executable = entry.executable.clone();
+        let path = PathBuf::from(&executable);
+        let process = path
+            .file_name()
+            .map(|name| name.to_string_lossy().into_owned())
+            .unwrap_or_default();
+        let install_dir = if entry.install_dir.is_empty() {
+            path.parent()
+                .unwrap_or_else(|| Path::new("."))
+                .to_path_buf()
+        } else {
+            PathBuf::from(&entry.install_dir)
+        };
+        let icon = if entry.icon.is_empty() {
+            None
+        } else {
+            Some(PathBuf::from(&entry.icon))
+        };
+        Some(Self {
+            id: entry.id(),
+            name: entry.name.clone(),
+            source: GameSource::Manual {
+                executable,
+                args: entry.args.split_whitespace().map(str::to_string).collect(),
+            },
+            process,
+            install_dir,
+            exe_path: Some(path.to_string_lossy().into_owned()),
+            size_on_disk: 0,
+            icon,
+        })
     }
 }
 
@@ -98,5 +149,21 @@ mod tests {
     #[test]
     fn missing_cover_returns_none() {
         assert!(find_steam_cover(Path::new("does-not-exist"), 1).is_none());
+    }
+
+    #[test]
+    fn manual_game_uses_executable_name() {
+        let entry = crate::config::ManualGame {
+            name: "Custom".into(),
+            executable: r"C:\Games\Custom\custom.exe".into(),
+            ..crate::config::ManualGame::default()
+        };
+        let game = super::Game::manual(&entry).expect("manual game");
+        assert_eq!(game.process, "custom.exe");
+        assert_eq!(game.source_label(), "Manual");
+        assert_eq!(
+            game.exe_path.as_deref(),
+            Some(r"C:\Games\Custom\custom.exe")
+        );
     }
 }

@@ -1,5 +1,5 @@
 #define AppName "Borderless"
-#define AppVersion "0.3.0"
+#define AppVersion "0.4.0"
 #define AppExe "borderless.exe"
 
 [Setup]
@@ -20,6 +20,7 @@ ArchitecturesInstallIn64BitMode=x64compatible
 ArchitecturesAllowed=x64compatible
 UninstallDisplayIcon={app}\{#AppExe}
 UninstallDisplayName={#AppName}
+SetupIconFile=assets\icon.ico
 CloseApplications=yes
 
 [Languages]

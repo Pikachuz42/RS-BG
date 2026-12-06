@@ -137,3 +137,17 @@ pub fn command_line(minimized: bool) -> String {
 fn wide(text: &str) -> Vec<u16> {
     text.encode_utf16().chain(std::iter::once(0)).collect()
 }
+
+#[cfg(test)]
+mod tests {
+    use super::command_line;
+
+    #[test]
+    fn command_line_is_quoted_and_can_be_minimized() {
+        let normal = command_line(false);
+        let minimized = command_line(true);
+        assert!(normal.starts_with('"'));
+        assert!(normal.ends_with('"'));
+        assert!(minimized.ends_with(" --minimized"));
+    }
+}

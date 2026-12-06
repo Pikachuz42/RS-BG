@@ -1,12 +1,17 @@
 use std::collections::{HashMap, HashSet, VecDeque};
+use std::fs::OpenOptions;
+use std::io::Write;
 use std::path::{Path, PathBuf};
 use std::process::Command;
-use std::time::{Duration, Instant};
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::Arc;
+use std::thread;
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use eframe::egui;
 
 use crate::audio::AudioMute;
-use crate::config::{Config, ConfigFile, Favorite, Theme, WindowArea, WindowSettings};
+use crate::config::{Config, ConfigFile, Favorite, ManualGame, Theme, WindowArea, WindowSettings};
 use crate::effects::{CursorHider, TaskbarHider};
 use crate::geometry::Rect;
 use crate::hotkeys::{HotkeyEvent, HotkeyManager};
@@ -47,6 +52,14 @@ pub enum LaunchPhase {
     Failed(String),
 }
 
+pub struct ReapplyState {
+    pub key: isize,
+    pub settings: WindowSettings,
+    pub until: Instant,
+    pub next: Instant,
+    pub attempts: u32,
+}
+
 pub struct PendingLaunch {
     pub game_id: String,
     pub appid: Option<u32>,
@@ -71,9 +84,16 @@ pub struct BorderlessApp {
     pub selected_game: Option<String>,
     pub library_edit: WindowSettings,
     pub pending_launch: Option<PendingLaunch>,
+    pub reapply: Option<ReapplyState>,
     pub game_icons: HashMap<String, Option<egui::TextureHandle>>,
     pub tray: Option<TrayIcon>,
+    pub repaint_ticker: Option<thread::JoinHandle<()>>,
+    pub repaint_stop: Arc<AtomicBool>,
     pub hide_on_start: bool,
+    pub force_exit: bool,
+    pub show_add_game: bool,
+    pub manual_draft: ManualGame,
+    pub manual_edit_index: Option<usize>,
     pub tab: Tab,
     pub search: String,
     pub selected_window: Option<isize>,
@@ -118,9 +138,16 @@ impl BorderlessApp {
             selected_game: None,
             library_edit: WindowSettings::default(),
             pending_launch: None,
+            reapply: None,
             game_icons: HashMap::new(),
             tray,
+            repaint_ticker: None,
+            repaint_stop: Arc::new(AtomicBool::new(false)),
             hide_on_start,
+            force_exit: false,
+            show_add_game: false,
+            manual_draft: ManualGame::default(),
+            manual_edit_index: None,
             tab: Tab::Library,
             search: String::new(),
             selected_window: None,
@@ -190,6 +217,15 @@ impl BorderlessApp {
             }
         }
 
+        let stop = app.repaint_stop.clone();
+        let context = cc.egui_ctx.clone();
+        app.repaint_ticker = Some(thread::spawn(move || {
+            while !stop.load(Ordering::Relaxed) {
+                context.request_repaint();
+                thread::sleep(Duration::from_millis(200));
+            }
+        }));
+
         app
     }
 
@@ -227,12 +263,19 @@ impl BorderlessApp {
             Err(error) => errors.push(format!("Steam: {error}")),
         }
         games.extend(riot::discover_games());
+        games.extend(
+            self.config_file
+                .config
+                .manual_games
+                .iter()
+                .filter_map(Game::manual),
+        );
         games.sort_by_key(|game| game.name.to_lowercase());
         self.steam_games = games;
         self.game_icons.clear();
         self.steam_error = if self.steam_games.is_empty() {
             Some(if errors.is_empty() {
-                "No local Steam or Riot games were found.".to_string()
+                "No local Steam, Riot, or manual games were found.".to_string()
             } else {
                 errors.join("  ")
             })
@@ -313,6 +356,11 @@ impl BorderlessApp {
         match &game.source {
             GameSource::Steam { appid } => steam::launch(*appid),
             GameSource::Riot { product } => riot::launch(product),
+            GameSource::Manual { executable, args } => Command::new(executable)
+                .args(args)
+                .spawn()
+                .map(|_| ())
+                .map_err(|error| format!("Could not launch '{executable}': {error}")),
         }
     }
 
@@ -345,6 +393,9 @@ impl BorderlessApp {
                 favorite.game_id = Some(game.id.clone());
                 favorite.appid = game.appid();
                 favorite.install_dir = Some(game.install_dir.to_string_lossy().into_owned());
+                if game.exe_path.is_some() {
+                    favorite.exe_path = game.exe_path.clone();
+                }
                 if !game.process.is_empty() {
                     favorite.process = game.process.clone();
                 }
@@ -366,6 +417,7 @@ impl BorderlessApp {
                 game_id: Some(game.id.clone()),
                 appid: game.appid(),
                 install_dir: Some(game.install_dir.to_string_lossy().into_owned()),
+                exe_path: game.exe_path.clone(),
                 width: settings.width,
                 height: settings.height,
                 area: settings.area.clone(),
@@ -433,6 +485,9 @@ impl BorderlessApp {
                 favorite.game_id = Some(game.id.clone());
                 favorite.appid = game.appid();
                 favorite.install_dir = Some(game.install_dir.to_string_lossy().into_owned());
+                if game.exe_path.is_some() {
+                    favorite.exe_path = game.exe_path.clone();
+                }
                 if !game.process.is_empty() {
                     favorite.process = game.process.clone();
                 }
@@ -453,6 +508,7 @@ impl BorderlessApp {
                 game_id: Some(game.id.clone()),
                 appid: game.appid(),
                 install_dir: Some(game.install_dir.to_string_lossy().into_owned()),
+                exe_path: game.exe_path.clone(),
                 width: settings.width,
                 height: settings.height,
                 area: settings.area.clone(),
@@ -479,6 +535,72 @@ impl BorderlessApp {
         self.dirty = false;
     }
 
+    pub fn open_add_game(&mut self) {
+        self.manual_draft = ManualGame::default();
+        self.manual_edit_index = None;
+        self.show_add_game = true;
+    }
+
+    pub fn edit_manual_game(&mut self, index: usize) {
+        let Some(game) = self.config_file.config.manual_games.get(index).cloned() else {
+            return;
+        };
+        self.manual_draft = game;
+        self.manual_edit_index = Some(index);
+        self.show_add_game = true;
+    }
+
+    pub fn save_manual_game(&mut self) {
+        let mut draft = self.manual_draft.clone();
+        draft.normalize();
+        if draft.executable.is_empty() {
+            self.log(
+                "Choose an executable for the manual game.",
+                StatusKind::Error,
+            );
+            return;
+        }
+        if let Some(index) = self.manual_edit_index {
+            if let Some(slot) = self.config_file.config.manual_games.get_mut(index) {
+                *slot = draft.clone();
+            }
+        } else {
+            self.config_file.config.manual_games.push(draft.clone());
+        }
+        let id = draft.id();
+        self.show_add_game = false;
+        self.manual_draft = ManualGame::default();
+        self.manual_edit_index = None;
+        match self.config_file.save() {
+            Ok(()) => {
+                self.reload_library();
+                self.select_game(id);
+                self.log(
+                    format!("Saved manual game '{}'.", draft.name),
+                    StatusKind::Success,
+                );
+            }
+            Err(error) => self.log(error, StatusKind::Error),
+        }
+    }
+
+    pub fn delete_manual_game(&mut self, index: usize) {
+        if index >= self.config_file.config.manual_games.len() {
+            return;
+        }
+        let removed = self.config_file.config.manual_games.remove(index);
+        match self.config_file.save() {
+            Ok(()) => {
+                self.reload_library();
+                self.log(
+                    format!("Removed manual game '{}'.", removed.name),
+                    StatusKind::Info,
+                );
+            }
+            Err(error) => self.log(error, StatusKind::Error),
+        }
+    }
+
     pub fn open_game_folder(&mut self) {
         let Some(game) = self.selected_game_info() else {
             return;
@@ -488,6 +610,56 @@ impl BorderlessApp {
                 format!("Could not open game folder: {error}"),
                 StatusKind::Error,
             );
+        }
+    }
+
+    fn poll_reapply(&mut self) {
+        let Some(state) = self.reapply.take() else {
+            return;
+        };
+        let now = Instant::now();
+        if now > state.until {
+            return;
+        }
+        if now < state.next {
+            self.reapply = Some(state);
+            return;
+        }
+        let Some(window) = self
+            .windows
+            .iter()
+            .find(|window| window.key() == state.key)
+            .cloned()
+        else {
+            return;
+        };
+        let Some(target) = self.target_rect(&state.settings) else {
+            return;
+        };
+        let rect_ok = rect_near(window.rect, target);
+        let topmost_ok = !state.settings.topmost || window.topmost;
+        if rect_ok && window.borderless && topmost_ok {
+            self.reapply = Some(ReapplyState {
+                next: now + Duration::from_millis(700),
+                ..state
+            });
+            return;
+        }
+        if state.attempts >= 5 {
+            self.log(
+                "The game window kept resetting itself; stopped re-applying.",
+                StatusKind::Warning,
+            );
+            return;
+        }
+        let attempts = state.attempts + 1;
+        let key = state.key;
+        let settings = state.settings;
+        self.apply_to_window(window.hwnd, key, &settings, "Re-applied after window reset");
+        if let Some(mut refreshed) = self.reapply.take() {
+            refreshed.attempts = attempts;
+            refreshed.next = Instant::now() + Duration::from_millis(800);
+            self.reapply = Some(refreshed);
         }
     }
 
@@ -534,10 +706,9 @@ impl BorderlessApp {
             .filter(|window| {
                 let expected = !expected_process.is_empty()
                     && window.process.eq_ignore_ascii_case(&expected_process);
-                profile
-                    .as_ref()
-                    .is_some_and(|profile| profile.matches(&window.title, &window.process))
-                    || expected
+                profile.as_ref().is_some_and(|profile| {
+                    profile.matches(&window.title, &window.process, window.exe_path.as_deref())
+                }) || expected
                     || (expected_process.is_empty()
                         && window
                             .exe_path
@@ -548,10 +719,9 @@ impl BorderlessApp {
             .collect();
 
         if let Some(profile) = profile.as_ref() {
-            if let Some(window) = candidates
-                .iter()
-                .find(|window| profile.matches(&window.title, &window.process))
-            {
+            if let Some(window) = candidates.iter().find(|window| {
+                profile.matches(&window.title, &window.process, window.exe_path.as_deref())
+            }) {
                 let hwnd = window.hwnd;
                 let key = window.key();
                 self.pending_launch = None;
@@ -597,6 +767,7 @@ impl BorderlessApp {
                 favorite.appid = pending.appid;
                 favorite.process = window.process.clone();
                 favorite.title = String::new();
+                favorite.exe_path = window.exe_path.clone();
                 favorite.area = settings.area.clone();
                 favorite.topmost = settings.topmost;
                 favorite.remove_menu = settings.remove_menu;
@@ -613,6 +784,7 @@ impl BorderlessApp {
                 game_id: Some(pending.game_id.clone()),
                 appid: pending.appid,
                 install_dir: Some(pending.install_dir.to_string_lossy().into_owned()),
+                exe_path: window.exe_path.clone(),
                 area: settings.area.clone(),
                 width: settings.width,
                 height: settings.height,
@@ -647,14 +819,53 @@ impl BorderlessApp {
     }
 
     pub fn log(&mut self, message: impl Into<String>, kind: StatusKind) {
+        let message = message.into();
         let entry = LogEntry {
             at: Instant::now(),
-            message: message.into(),
+            message: message.clone(),
             kind,
         };
         self.status = entry.clone();
         self.log.push_front(entry);
         self.log.truncate(7);
+        append_log_line(kind, &message);
+    }
+
+    pub fn log_path() -> PathBuf {
+        crate::config::config_dir().join("borderless.log")
+    }
+
+    pub fn open_log(&mut self) {
+        let path = Self::log_path();
+        if let Some(parent) = path.parent() {
+            let _ = std::fs::create_dir_all(parent);
+        }
+        if !path.exists() {
+            let _ = std::fs::write(&path, "Borderless diagnostics log\n");
+        }
+        if let Err(error) = Command::new("notepad.exe").arg(&path).spawn() {
+            self.log(format!("Could not open log: {error}"), StatusKind::Error);
+        }
+    }
+
+    pub fn diagnostics(&self) -> String {
+        let version = env!("CARGO_PKG_VERSION");
+        let selected = self
+            .selected_game_info()
+            .map(|game| format!("{} ({})", game.name, game.id))
+            .unwrap_or_else(|| "none".into());
+        format!(
+            "Borderless {version}\nConfig: {}\nLog: {}\nWindows: {}\nSelected game: {}\nStartup: {} (hidden: {})\nClose to tray: {}\nLast status: {:?} {}",
+            self.config_file.path.display(),
+            Self::log_path().display(),
+            self.windows.len(),
+            selected,
+            self.config_file.config.general.start_with_windows,
+            self.config_file.config.general.start_minimized,
+            self.config_file.config.general.close_to_tray,
+            self.status.kind,
+            self.status.message
+        )
     }
 
     pub fn mark_dirty(&mut self) {
@@ -683,6 +894,7 @@ impl BorderlessApp {
                 name: window.title.chars().take(48).collect(),
                 process: window.process.clone(),
                 title: String::new(),
+                exe_path: window.exe_path.clone(),
                 width: self.edit.width,
                 height: self.edit.height,
                 topmost: self.edit.topmost,
@@ -772,6 +984,7 @@ impl BorderlessApp {
             name,
             process,
             title,
+            exe_path: window.exe_path.clone(),
             area: self.edit.area.clone(),
             width: self.edit.width,
             height: self.edit.height,
@@ -818,6 +1031,19 @@ impl BorderlessApp {
         self.apply_to_window(window.hwnd, window.key(), &settings, "Applied borderless");
     }
 
+    pub fn reapply_selected(&mut self) {
+        let Some(window) = self.selected_info().cloned() else {
+            return;
+        };
+        let settings = self.edit.clone();
+        self.apply_to_window(
+            window.hwnd,
+            window.key(),
+            &settings,
+            "Re-applied borderless",
+        );
+    }
+
     fn apply_to_window(
         &mut self,
         hwnd: windows_sys::Win32::Foundation::HWND,
@@ -849,6 +1075,13 @@ impl BorderlessApp {
                     ""
                 };
                 self.log(format!("{source}: {message}.{suffix}"), StatusKind::Success);
+                self.reapply = Some(ReapplyState {
+                    key,
+                    settings: settings.clone(),
+                    until: Instant::now() + Duration::from_secs(8),
+                    next: Instant::now() + Duration::from_millis(700),
+                    attempts: 0,
+                });
                 self.reload_windows();
             }
             Err(error) => self.log(error, StatusKind::Error),
@@ -1107,7 +1340,9 @@ impl BorderlessApp {
             .config
             .favorites
             .iter()
-            .find(|favorite| favorite.matches(&window.title, &window.process))
+            .find(|favorite| {
+                favorite.matches(&window.title, &window.process, window.exe_path.as_deref())
+            })
             .map(Favorite::settings)
             .unwrap_or_else(|| self.config_file.config.defaults.clone());
         if settings.area.is_none() {
@@ -1149,7 +1384,9 @@ impl BorderlessApp {
             }
             if let Some(favorite) = favorites
                 .iter()
-                .find(|favorite| favorite.matches(&window.title, &window.process))
+                .find(|favorite| {
+                    favorite.matches(&window.title, &window.process, window.exe_path.as_deref())
+                })
                 .cloned()
             {
                 actions.push((window.hwnd, key, window.title.clone(), favorite));
@@ -1189,6 +1426,13 @@ impl BorderlessApp {
                         ),
                         StatusKind::Success,
                     );
+                    self.reapply = Some(ReapplyState {
+                        key,
+                        settings: settings.clone(),
+                        until: Instant::now() + Duration::from_secs(8),
+                        next: Instant::now() + Duration::from_millis(700),
+                        attempts: 0,
+                    });
                     changed = true;
                 }
                 Err(error) => {
@@ -1269,6 +1513,15 @@ impl eframe::App for BorderlessApp {
     fn ui(&mut self, ui: &mut egui::Ui, _frame: &mut eframe::Frame) {
         self.poll_hotkeys();
         self.poll_tray(ui.ctx());
+        if ui.ctx().input(|input| input.viewport().close_requested())
+            && self.config_file.config.general.close_to_tray
+            && self.tray.is_some()
+            && !self.force_exit
+        {
+            ui.ctx()
+                .send_viewport_cmd(egui::ViewportCommand::CancelClose);
+            self.hide_to_tray(ui.ctx());
+        }
         if self.hide_on_start {
             self.hide_on_start = false;
             win::hide_main_window();
@@ -1293,6 +1546,7 @@ impl eframe::App for BorderlessApp {
         if self.last_refresh.elapsed() >= refresh {
             self.refresh_windows();
         }
+        self.poll_reapply();
         self.poll_launch();
 
         if self.mute.is_active() && self.last_audio_sync.elapsed() >= Duration::from_millis(700) {
@@ -1329,7 +1583,10 @@ impl BorderlessApp {
             match event {
                 TrayEvent::Show => self.show_window(ctx),
                 TrayEvent::Hide => self.hide_to_tray(ctx),
-                TrayEvent::Exit => ctx.send_viewport_cmd(egui::ViewportCommand::Close),
+                TrayEvent::Exit => {
+                    self.force_exit = true;
+                    ctx.send_viewport_cmd(egui::ViewportCommand::Close);
+                }
             }
         }
     }
@@ -1356,7 +1613,40 @@ impl Drop for BorderlessApp {
         if self.dirty {
             let _ = self.config_file.save();
         }
+        self.repaint_stop.store(true, Ordering::Relaxed);
+        if let Some(ticker) = self.repaint_ticker.take() {
+            let _ = ticker.join();
+        }
         self.hotkeys.stop();
+    }
+}
+
+fn rect_near(left: Rect, right: Rect) -> bool {
+    (left.x - right.x).abs() <= 2
+        && (left.y - right.y).abs() <= 2
+        && (left.w - right.w).abs() <= 2
+        && (left.h - right.h).abs() <= 2
+}
+
+fn append_log_line(kind: StatusKind, message: &str) {
+    let path = BorderlessApp::log_path();
+    if let Some(parent) = path.parent() {
+        let _ = std::fs::create_dir_all(parent);
+    }
+    if path
+        .metadata()
+        .is_ok_and(|metadata| metadata.len() > 2 * 1024 * 1024)
+    {
+        let backup = path.with_extension("log.1");
+        let _ = std::fs::remove_file(&backup);
+        let _ = std::fs::rename(&path, backup);
+    }
+    let timestamp = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map(|duration| duration.as_secs())
+        .unwrap_or(0);
+    if let Ok(mut file) = OpenOptions::new().create(true).append(true).open(&path) {
+        let _ = writeln!(file, "[{timestamp}] {kind:?} {message}");
     }
 }
 

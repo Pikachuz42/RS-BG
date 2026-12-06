@@ -31,6 +31,7 @@ pub struct GeneralConfig {
     pub confirm_restore: bool,
     pub start_with_windows: bool,
     pub start_minimized: bool,
+    pub close_to_tray: bool,
 }
 
 impl Default for GeneralConfig {
@@ -42,6 +43,7 @@ impl Default for GeneralConfig {
             confirm_restore: true,
             start_with_windows: false,
             start_minimized: false,
+            close_to_tray: true,
         }
     }
 }
@@ -147,6 +149,7 @@ pub struct Favorite {
     pub game_id: Option<String>,
     pub appid: Option<u32>,
     pub install_dir: Option<String>,
+    pub exe_path: Option<String>,
     pub area: Option<WindowArea>,
     pub width: u32,
     pub height: u32,
@@ -168,6 +171,7 @@ impl Default for Favorite {
             game_id: None,
             appid: None,
             install_dir: None,
+            exe_path: None,
             area: None,
             width: 0,
             height: 0,
@@ -197,14 +201,23 @@ impl Favorite {
         }
     }
 
-    pub fn matches(&self, title: &str, process: &str) -> bool {
+    pub fn matches(&self, title: &str, process: &str, exe_path: Option<&str>) -> bool {
         if !self.enabled {
             return false;
         }
         let process_filter = self.process.trim();
         let title_filter = self.title.trim();
-        if process_filter.is_empty() && title_filter.is_empty() {
+        let path_filter = self.exe_path.as_deref().unwrap_or("").trim();
+        if process_filter.is_empty() && title_filter.is_empty() && path_filter.is_empty() {
             return false;
+        }
+        if !path_filter.is_empty() {
+            let Some(candidate) = exe_path else {
+                return false;
+            };
+            if !paths_equal(candidate, path_filter) {
+                return false;
+            }
         }
         if !process_filter.is_empty() && !process.eq_ignore_ascii_case(process_filter) {
             return false;
@@ -232,6 +245,15 @@ impl Favorite {
         self.name = self.name.trim().to_string();
         self.process = self.process.trim().to_string();
         self.title = self.title.trim().to_string();
+        let empty_path = self
+            .exe_path
+            .as_deref()
+            .is_some_and(|path| path.trim().is_empty());
+        if empty_path {
+            self.exe_path = None;
+        } else if let Some(path) = &mut self.exe_path {
+            *path = path.trim().to_string();
+        }
         self.width = self.width.min(16_384);
         self.height = self.height.min(16_384);
         if let Some(area) = &mut self.area {
@@ -250,6 +272,52 @@ impl Favorite {
     }
 }
 
+#[derive(Serialize, Deserialize, Clone, Debug, Default, PartialEq, Eq)]
+#[serde(default)]
+pub struct ManualGame {
+    pub name: String,
+    pub executable: String,
+    pub args: String,
+    pub install_dir: String,
+    pub icon: String,
+}
+
+fn paths_equal(left: &str, right: &str) -> bool {
+    let left = left.replace('/', "\\");
+    let right = right.replace('/', "\\");
+    left.eq_ignore_ascii_case(&right)
+}
+
+impl ManualGame {
+    pub fn normalize(&mut self) {
+        self.name = self.name.trim().to_string();
+        self.executable = self.executable.trim().to_string();
+        self.args = self.args.trim().to_string();
+        self.install_dir = self.install_dir.trim().to_string();
+        self.icon = self.icon.trim().to_string();
+        if self.name.is_empty() {
+            self.name = std::path::Path::new(&self.executable)
+                .file_stem()
+                .map(|name| name.to_string_lossy().into_owned())
+                .unwrap_or_else(|| "Manual game".into());
+        }
+    }
+
+    pub fn id(&self) -> String {
+        let mut hash = 2166136261u32;
+        for byte in self
+            .executable
+            .replace('/', "\\")
+            .to_ascii_lowercase()
+            .bytes()
+        {
+            hash ^= u32::from(byte);
+            hash = hash.wrapping_mul(16777619);
+        }
+        format!("manual:{hash:08x}")
+    }
+}
+
 #[derive(Serialize, Deserialize, Clone, Debug, Default)]
 #[serde(default)]
 pub struct Config {
@@ -257,6 +325,7 @@ pub struct Config {
     pub defaults: WindowSettings,
     pub hotkeys: HotkeysConfig,
     pub favorites: Vec<Favorite>,
+    pub manual_games: Vec<ManualGame>,
 }
 
 impl Config {
@@ -265,6 +334,9 @@ impl Config {
         self.defaults.normalize();
         for favorite in &mut self.favorites {
             favorite.normalize();
+        }
+        for game in &mut self.manual_games {
+            game.normalize();
         }
     }
 }
@@ -411,12 +483,37 @@ mod tests {
         assert!(!config.defaults.hide_cursor);
         assert!(!config.defaults.mute_background);
         assert!(config.favorites.is_empty());
+        assert!(config.general.close_to_tray);
+    }
+
+    #[test]
+    fn favorite_matching_can_require_an_executable_path() {
+        let favorite = Favorite {
+            name: "Path".into(),
+            process: "game.exe".into(),
+            exe_path: Some(r"C:\Games\One\game.exe".into()),
+            ..Favorite::default()
+        };
+        assert!(favorite.matches("Game", "game.exe", Some(r"c:/games/one/GAME.EXE")));
+        assert!(!favorite.matches("Game", "game.exe", Some(r"C:\Games\Two\game.exe")));
+        assert!(!favorite.matches("Game", "game.exe", None));
+    }
+
+    #[test]
+    fn manual_game_id_is_stable_and_case_insensitive() {
+        let mut game = super::ManualGame {
+            executable: r"C:\Games\One\Game.exe".into(),
+            ..super::ManualGame::default()
+        };
+        let first = game.id();
+        game.executable = r"c:/games/one/game.exe".into();
+        assert_eq!(first, game.id());
     }
 
     #[test]
     fn favorite_without_filters_never_matches() {
         let favorite = Favorite::default();
-        assert!(!favorite.matches("Any Window", "any.exe"));
+        assert!(!favorite.matches("Any Window", "any.exe", None));
     }
 
     #[test]
@@ -427,9 +524,9 @@ mod tests {
             title: "example".into(),
             ..Favorite::default()
         };
-        assert!(favorite.matches("An EXAMPLE Game", "example.exe"));
-        assert!(!favorite.matches("Other", "example.exe"));
-        assert!(!favorite.matches("An EXAMPLE Game", "other.exe"));
+        assert!(favorite.matches("An EXAMPLE Game", "example.exe", None));
+        assert!(!favorite.matches("Other", "example.exe", None));
+        assert!(!favorite.matches("An EXAMPLE Game", "other.exe", None));
     }
 
     #[test]

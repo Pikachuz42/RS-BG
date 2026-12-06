@@ -12,24 +12,25 @@ everything else.
 
 ## Features
 
-- **Game Library** page with installed Steam and Riot games, sizes, and search.
-- **Local game icons**: Steam library covers and Riot's own product icons.
-- **Launch & apply** through Steam or Riot Client, with automatic profile reuse.
-- **Visual area editor**: monitor selection, drag-to-move rectangle, presets, and numeric X/Y/W/H.
-- **Start with Windows** and **start hidden in the tray** options.
-- Tray icon with Show, Hide to tray, and Exit; a **Hide to tray** button in the header.
+- **Game Library** page with installed Steam, Riot, and manual game entries.
+- **Local game icons**: Steam library covers, Riot product icons, and optional custom icons.
+- **Launch & apply** through Steam, Riot Client, or a manual executable, with automatic profile reuse.
+- **Visual area editor** with eight resize handles, edge snapping, presets, and a 16:9 lock.
+- **Start with Windows**, **start hidden in the tray**, and **close-to-tray** options.
+- Tray icon with Show, Hide to tray, and Exit; a **Hide** button in the header.
+- Profiles can match by executable path, process name, title substring, or a combination.
+- Automatic re-apply when a game resets its window shortly after launch.
 - Live list of visible, ownerless top-level windows with process and size.
-- Search by window title or executable name.
 - Apply borderless mode with optional topmost, menu removal, and extended-style cleanup.
 - Hide the Windows taskbar and/or the system cursor; both restore automatically.
 - Mute a game while it is in the background, using the Windows audio session mixer.
 - Restore the original style, position, and size.
-- Profiles with process/title matching, auto-apply, enable/disable, and edit.
+- Persistent diagnostic log with **Open log** and **Copy diagnostics**.
 - Global hotkeys, adjustable in Settings (`Ctrl+Alt+B` / `Ctrl+Alt+R` by default).
 - Dark and light themes.
 - DPI-aware (per-monitor v2), so 125%/150% scaling does not give wrong sizes.
-- Single-instance behavior: launching again activates the existing window.
-- Custom app icon and a hidden-console release build.
+- Single-instance behavior that restores and focuses the existing window.
+- Custom app/installer icon and a hidden-console release build.
 - Config is plain TOML at `%APPDATA%\Borderless\config.toml`, created from a commented template.
 - `BORDERLESS_CONFIG` can point at a different config path.
 - Steam/Riot discovery is local and read-only. No API key, account, or network request is needed.
@@ -68,8 +69,8 @@ cargo test -- --ignored --test-threads=1
 ### Game library
 
 1. Open the **Library** tab.
-2. Select an installed Steam or Riot game.
-3. Choose its monitor and drag its area in the preview, or use a preset.
+2. Select an installed Steam/Riot game, or press **Add** for a manual entry.
+3. Choose its monitor and drag/resize its area in the preview, or use a preset.
 4. Press **Launch & apply**.
 
 Riot games with a known game process are configured automatically on launch.
@@ -78,18 +79,27 @@ saves that choice as a profile. On later launches Borderless applies the profile
 automatically. If a launcher appears first, pick the actual game window; the
 profile is updated.
 
+For Epic, GOG, Xbox, or standalone games, use **Add** and enter the executable,
+optional arguments, install folder, and optional icon path. Manual entries are
+stored in `[[manual_games]]` and use the same profiles and area editor.
+
 The area is a **window rectangle**, not the game's render resolution. A game that
 renders 16:9 into a 21:9 window may still stretch or letterbox.
 
 ### Tray and startup
 
-Use **Hide to tray** in the header, or the tray menu, to keep Borderless running
-without a window. Left-click the tray icon to restore it.
+Use **Hide** in the header, or the tray menu, to keep Borderless running without
+a window. Left-click the tray icon to restore it. With **Close button hides to
+tray** enabled (the default), the window X button hides the app instead of
+quitting; use tray **Exit** to quit.
 
 In **Settings**, enable **Start with Windows** to add Borderless to the current
 user's Run key. Enable **Start hidden in tray** to launch it with `--minimized`,
 so it appears only in the tray at sign-in. The startup entry points at the
 executable that is currently running.
+
+Launching `borderless.exe` again restores and focuses the running instance. It
+does not create a second process.
 
 ### Running windows
 
@@ -109,6 +119,19 @@ misbehaves.
 the window is restored or Borderless exits. A crash-recovery marker also
 restores a taskbar left hidden by an interrupted session. `Mute in background`
 mutes the game's audio session whenever it is not the foreground window.
+
+### Riot compatibility
+
+| Game | Target process | Recommended in-game mode |
+|---|---|---|
+| VALORANT | `VALORANT-Win64-Shipping.exe` | Windowed Fullscreen or Windowed |
+| League of Legends | `League of Legends.exe` | Borderless or Windowed |
+| Teamfight Tactics | `TFTClient-Win64-Shipping.exe` | Borderless or Windowed |
+
+VALORANT uses Vanguard and may force exclusive fullscreen. Borderless can only
+change the Windows window; it cannot override a game that owns the display
+exclusively. Set the in-game display mode first, then apply the profile. The
+League profile intentionally targets the in-game process, not `LeagueClient.exe`.
 
 ## Hotkeys
 
@@ -140,6 +163,7 @@ title = ""
 game_id = "steam:123456"
 appid = 123456
 install_dir = 'D:\SteamLibrary\steamapps\common\Example'
+exe_path = 'D:\SteamLibrary\steamapps\common\Example\example.exe'
 width = 0
 height = 0
 topmost = false
@@ -165,17 +189,41 @@ the profile attached to the right display if monitor order changes. The
 `width`/`height` fields at the top level are retained for older configs.
 
 `game_id` is `steam:<appid>` or `riot:<product>`; it links a profile to a
-library entry. A profile with both `process` and `title` empty never
-auto-matches, but it can still be launched from the Library page.
+library entry. `exe_path` is optional and makes matching exact when two games
+share a process name. A profile with `exe_path`, `process`, and `title` all empty
+never auto-matches, but it can still be launched from the Library page.
 
-Startup settings live under `[general]`:
+Manual library entries:
+
+```toml
+[[manual_games]]
+name = "Example Game"
+executable = 'C:\Games\Example\Example.exe'
+args = ""
+install_dir = 'C:\Games\Example'
+icon = ""
+```
+
+Startup and tray settings live under `[general]`:
 
 ```toml
 start_with_windows = false
 start_minimized = false
+close_to_tray = true
 ```
 
 Set `BORDERLESS_CONFIG` to use a different file, for example for a portable setup.
+
+## Diagnostics
+
+Borderless writes a rotating log to:
+
+```text
+%APPDATA%\Borderless\borderless.log
+```
+
+Use **Settings → Diagnostics → Open log** or **Copy diagnostics** when reporting
+a launch, tray, or window-placement problem. The log is local and is not uploaded.
 
 ## Troubleshooting
 
@@ -201,40 +249,59 @@ Set `BORDERLESS_CONFIG` to use a different file, for example for a portable setu
   **Windowed** in-game first.
 - **Tray icon seems missing** — Windows may hide new tray icons in the overflow
   panel. Open the tray overflow and pin Borderless.
+- **The X button does not exit** — **Close button hides to tray** is enabled by
+  default. Use tray **Exit**, or disable the setting.
 - **The game ignores the area** — some games reset their window after startup.
-  Try applying again, or use the game's own borderless/fullscreen mode. Window
-  geometry cannot change the internal render resolution.
+  Borderless retries for a few seconds; you can also press **Re-apply**. If the
+  game forces exclusive fullscreen, use its own borderless/fullscreen mode.
+  Window geometry cannot change the internal render resolution.
 
 ## Packaging
 
-Create a portable folder and zip:
+Build the portable ZIP and installer with:
 
 ```powershell
-.\package.ps1
+.\release.ps1
 ```
 
-The output is `dist\Borderless-0.3.0-win64.zip`.
+This runs the release build, creates `dist\Borderless-0.4.0-win64.zip`, compiles
+[`installer.iss`](installer.iss) with Inno Setup 6, and optionally signs the
+artifacts. The setup executable is written to
+`dist\Borderless-0.4.0-setup.exe`.
 
 If script execution is blocked by policy:
 
 ```powershell
-powershell -ExecutionPolicy Bypass -File .\package.ps1
+powershell -ExecutionPolicy Bypass -File .\release.ps1
 ```
 
-If [Inno Setup 6](https://jrsoftware.org/isinfo.php) is installed, compile the
-installer script:
+### Code signing
+
+Signing requires an Authenticode PFX certificate. Set:
 
 ```powershell
-iscc installer.iss
+$env:BORDERLESS_SIGN_CERT = "C:\path\to\certificate.pfx"
+$env:BORDERLESS_SIGN_PASSWORD = "..."
+.\release.ps1
 ```
 
-The setup executable is written to `dist\Borderless-0.3.0-setup.exe`.
+The script signs the executable before packaging and the installer afterward, so
+the ZIP and installer both contain a signed binary. Without a certificate the
+build is unsigned and Windows SmartScreen may warn. Signing is intentionally not
+checked into the repository.
+
+## CI
+
+GitHub Actions runs formatting, tests, clippy, release build, portable packaging,
+and Inno Setup compilation on Windows. Unsigned installer/ZIP artifacts are
+uploaded from each green run. The workflow is
+[`.github/workflows/ci.yml`](.github/workflows/ci.yml).
 
 ## Project layout
 
 | File | Responsibility |
 |---|---|
-| `src/main.rs` | Entry point, DPI awareness, icon, single instance, eframe setup |
+| `src/main.rs` | Entry point, DPI awareness, single-instance handoff, eframe setup |
 | `src/app.rs` | App state, actions, auto-apply, hotkey events, system effects |
 | `src/ui.rs` | egui theme and the full interface |
 | `src/win.rs` | Win32 enumeration, style changes, restore, process info |
@@ -246,8 +313,12 @@ The setup executable is written to `dist\Borderless-0.3.0-setup.exe`.
 | `src/startup.rs` | Windows Run-key registration |
 | `src/tray.rs` | Win32 tray icon, menu, and events |
 | `src/hotkeys.rs` | Global hotkey registration and message loop |
-| `src/config.rs` | TOML config, defaults, validation, profiles |
+| `src/config.rs` | TOML config, defaults, validation, profiles, manual games |
 | `src/geometry.rs` | Rectangle math and centering tests |
+| `assets/icon.ico` | App, tray, and installer icon |
+| `sign.ps1` | Optional Authenticode signing |
+| `release.ps1` | Build, package, installer, signing |
+| `.github/workflows/ci.yml` | Windows CI and artifacts |
 
 ## License
 

@@ -5,6 +5,7 @@ use eframe::egui::{
 
 use crate::app::{BorderlessApp, LaunchPhase, StatusKind, Tab};
 use crate::config::{Theme, WindowArea};
+use crate::library::GameSource;
 use crate::win;
 
 struct Palette {
@@ -186,7 +187,7 @@ fn top_bar(app: &mut BorderlessApp, root: &mut Ui, p: &Palette) {
 
                 ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                     if ui
-                        .add(ghost_button("Hide to tray", p))
+                        .add(ghost_button("Hide", p))
                         .on_hover_text("Hide the Borderless window without closing it")
                         .clicked()
                     {
@@ -327,12 +328,15 @@ fn library_sidebar(app: &mut BorderlessApp, ui: &mut Ui, p: &Palette) {
             if ui.add(ghost_button("Refresh", p)).clicked() {
                 app.reload_library();
             }
+            if ui.add(ghost_button("Add", p)).clicked() {
+                app.open_add_game();
+            }
         });
     });
     ui.add_space(4.0);
     ui.add(
         egui::TextEdit::singleline(&mut app.game_search)
-            .hint_text("Search Steam and Riot games")
+            .hint_text("Search Steam, Riot, and manual games")
             .desired_width(f32::INFINITY),
     );
     ui.add_space(8.0);
@@ -351,7 +355,7 @@ fn library_sidebar(app: &mut BorderlessApp, ui: &mut Ui, p: &Palette) {
             ui,
             p,
             "No installed games",
-            "Install a game through Steam or Riot Client, then refresh the library.",
+            "Install a Steam/Riot game, or add a manual game entry.",
         );
         return;
     }
@@ -544,7 +548,7 @@ fn library_main(app: &mut BorderlessApp, ui: &mut Ui, p: &Palette) {
         let can_launch = app.pending_launch.is_none();
         if ui
             .add_enabled(can_launch, primary_button("Launch & apply", p))
-            .on_hover_text("Launch through Steam and apply this area when the game window appears")
+            .on_hover_text("Launch the game and apply this area when its window appears")
             .clicked()
         {
             app.launch_selected_game();
@@ -560,6 +564,21 @@ fn library_main(app: &mut BorderlessApp, ui: &mut Ui, p: &Palette) {
         }
         if ui.add(ghost_button("Open game folder", p)).clicked() {
             app.open_game_folder();
+        }
+        if matches!(&game.source, GameSource::Manual { .. }) {
+            let manual_index = app
+                .config()
+                .manual_games
+                .iter()
+                .position(|entry| entry.id() == game.id);
+            if let Some(index) = manual_index {
+                if ui.add(ghost_button("Edit entry", p)).clicked() {
+                    app.edit_manual_game(index);
+                }
+                if ui.add(danger_button("Remove entry", p)).clicked() {
+                    app.delete_manual_game(index);
+                }
+            }
         }
     });
     ui.add_space(6.0);
@@ -1136,6 +1155,13 @@ fn windows_main(app: &mut BorderlessApp, ui: &mut Ui, p: &Palette) {
             {
                 app.apply_selected();
             }
+            if ui
+                .add(secondary_button("Re-apply", p))
+                .on_hover_text("Re-apply the area if the game reset its window")
+                .clicked()
+            {
+                app.reapply_selected();
+            }
             let can_restore = app.snapshots.contains_key(&window.key());
             if ui
                 .add_enabled(can_restore, secondary_button("Restore", p))
@@ -1229,9 +1255,11 @@ fn favorites_main(app: &mut BorderlessApp, ui: &mut Ui, p: &Palette) {
                     .color(p.text),
                 );
                 ui.label(
-                    RichText::new("Match by executable name, title substring, or both.")
-                        .size(12.0)
-                        .color(p.muted),
+                    RichText::new(
+                        "Match by executable path, process name, title, or a combination.",
+                    )
+                    .size(12.0)
+                    .color(p.muted),
                 );
             });
             ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
@@ -1278,12 +1306,29 @@ fn favorites_main(app: &mut BorderlessApp, ui: &mut Ui, p: &Palette) {
                             .desired_width(320.0),
                     );
                     ui.end_row();
+
+                    ui.label(RichText::new("Executable path").size(12.0).color(p.muted));
+                    let mut path = draft.exe_path.clone().unwrap_or_default();
+                    if ui
+                        .add(
+                            egui::TextEdit::singleline(&mut path)
+                                .hint_text(r"Optional: C:\Games\Game\Game.exe")
+                                .desired_width(320.0),
+                        )
+                        .changed()
+                    {
+                        draft.exe_path = (!path.trim().is_empty()).then_some(path);
+                    }
+                    ui.end_row();
                 });
-            if draft.process.trim().is_empty() && draft.title.trim().is_empty() {
+            if draft.process.trim().is_empty()
+                && draft.title.trim().is_empty()
+                && draft.exe_path.as_deref().unwrap_or("").trim().is_empty()
+            {
                 ui.add_space(6.0);
                 ui.label(
                     RichText::new(
-                        "Set a process or title filter, otherwise this profile never matches.",
+                        "Set a path, process, or title filter, otherwise this profile never matches.",
                     )
                     .size(11.0)
                     .color(p.warning),
@@ -1480,6 +1525,15 @@ fn settings_main(app: &mut BorderlessApp, ui: &mut Ui, p: &Palette) {
                     if changed {
                         app.apply_startup_settings();
                     }
+                    if ui
+                        .add(egui::Checkbox::new(
+                            &mut app.config_file.config.general.close_to_tray,
+                            "Close button hides to tray",
+                        ))
+                        .changed()
+                    {
+                        app.mark_dirty();
+                    }
                 });
                 ui.end_row();
             });
@@ -1634,6 +1688,36 @@ fn settings_main(app: &mut BorderlessApp, ui: &mut Ui, p: &Palette) {
                     .size(11.0)
                     .color(p.muted),
             );
+        });
+    });
+
+    ui.add_space(14.0);
+
+    card(ui, p, |ui| {
+        section_header(
+            ui,
+            p,
+            "Diagnostics",
+            "The log is written to disk and survives restarts.",
+        );
+        ui.add_space(6.0);
+        ui.add(
+            egui::Label::new(
+                RichText::new(BorderlessApp::log_path().display().to_string())
+                    .size(10.5)
+                    .monospace()
+                    .color(p.muted),
+            )
+            .wrap(),
+        );
+        ui.add_space(8.0);
+        ui.horizontal(|ui| {
+            if ui.add(secondary_button("Open log", p)).clicked() {
+                app.open_log();
+            }
+            if ui.add(secondary_button("Copy diagnostics", p)).clicked() {
+                ui.ctx().copy_text(app.diagnostics());
+            }
         });
     });
 
@@ -1799,6 +1883,7 @@ fn area_editor(ui: &mut Ui, p: &Palette, area: &mut Option<WindowArea>, id_salt:
         }
     });
 
+    let lock_id = ui.scope_id().with(("area_lock", id_salt));
     ui.horizontal(|ui| {
         if ui.add(ghost_button("Full monitor", p)).clicked() {
             area.x = 0;
@@ -1829,6 +1914,16 @@ fn area_editor(ui: &mut Ui, p: &Palette, area: &mut Option<WindowArea>, id_salt:
             area.y = 0;
             area.width = (monitor.rect.w - monitor.rect.w / 2).max(1) as u32;
             area.height = monitor.rect.h.max(1) as u32;
+        }
+        let mut lock = ui
+            .data(|data| data.get_temp::<bool>(lock_id))
+            .unwrap_or(false);
+        if ui
+            .add(egui::Checkbox::new(&mut lock, "16:9 lock"))
+            .on_hover_text("Keep a 16:9 ratio while resizing a custom area")
+            .changed()
+        {
+            ui.data_mut(|data| data.insert_temp(lock_id, lock));
         }
     });
 
@@ -1906,24 +2001,44 @@ fn area_editor(ui: &mut Ui, p: &Palette, area: &mut Option<WindowArea>, id_salt:
         StrokeKind::Inside,
     );
 
+    let lock = ui
+        .data(|data| data.get_temp::<bool>(lock_id))
+        .unwrap_or(false);
+    let handle_id = ui.scope_id().with(("area_drag_handle", id_salt));
+    let mut area_rect = visual_area_rect(area, screen, scale);
+    if response.hovered() && ui.input(|input| input.pointer.any_pressed()) {
+        let handle = ui
+            .input(|input| input.pointer.press_origin())
+            .and_then(|position| hit_area_handle(area_rect, position, 12.0))
+            .filter(|_| !area.is_full_monitor());
+        ui.data_mut(|data| data.insert_temp(handle_id, handle));
+    }
+    let active_handle = ui
+        .data(|data| data.get_temp::<Option<usize>>(handle_id))
+        .flatten();
     if response.dragged() && !area.is_full_monitor() {
         let delta = ui.input(|input| input.pointer.delta());
-        area.x = (area.x as f32 + delta.x / scale) as i32;
-        area.y = (area.y as f32 + delta.y / scale) as i32;
+        if let Some(handle) = active_handle {
+            resize_area(
+                area,
+                handle,
+                delta.x / scale,
+                delta.y / scale,
+                lock,
+                monitor.rect.w,
+                monitor.rect.h,
+            );
+        } else {
+            area.x = (area.x as f32 + delta.x / scale) as i32;
+            area.y = (area.y as f32 + delta.y / scale) as i32;
+        }
         area.clamp_to(monitor.rect.w, monitor.rect.h);
+        area_rect = visual_area_rect(area, screen, scale);
+    }
+    if response.drag_stopped() {
+        ui.data_mut(|data| data.insert_temp(handle_id, None::<usize>));
     }
 
-    let area_rect = if area.is_full_monitor() {
-        screen
-    } else {
-        egui::Rect::from_min_size(
-            screen.min + Vec2::new(area.x as f32 * scale, area.y as f32 * scale),
-            Vec2::new(
-                (area.width as f32 * scale).max(4.0),
-                (area.height as f32 * scale).max(4.0),
-            ),
-        )
-    };
     painter.rect_filled(
         area_rect,
         CornerRadius::same(4),
@@ -1953,8 +2068,168 @@ fn area_editor(ui: &mut Ui, p: &Palette, area: &mut Option<WindowArea>, id_salt:
         FontId::proportional(9.5),
         p.muted,
     );
-    if !area.is_full_monitor() && response.hovered() {
-        ui.ctx().set_cursor_icon(egui::CursorIcon::Grab);
+    if !area.is_full_monitor() {
+        for point in area_handle_points(area_rect) {
+            let handle = egui::Rect::from_center_size(point, Vec2::splat(7.0));
+            painter.rect_filled(handle, CornerRadius::same(2), p.accent);
+            painter.rect_stroke(
+                handle,
+                CornerRadius::same(2),
+                Stroke::new(1.0, p.card),
+                StrokeKind::Inside,
+            );
+        }
+        let pointer = ui.input(|input| input.pointer.hover_pos());
+        if let Some(pointer) = pointer {
+            if let Some(handle) = hit_area_handle(area_rect, pointer, 12.0) {
+                ui.ctx().set_cursor_icon(handle_cursor(handle));
+            } else if response.hovered() {
+                ui.ctx().set_cursor_icon(egui::CursorIcon::Grab);
+            }
+        }
+    } else if response.hovered() {
+        ui.ctx().set_cursor_icon(egui::CursorIcon::Default);
+    }
+}
+
+fn visual_area_rect(area: &WindowArea, screen: egui::Rect, scale: f32) -> egui::Rect {
+    if area.is_full_monitor() {
+        screen
+    } else {
+        egui::Rect::from_min_size(
+            screen.min + Vec2::new(area.x as f32 * scale, area.y as f32 * scale),
+            Vec2::new(
+                (area.width as f32 * scale).max(4.0),
+                (area.height as f32 * scale).max(4.0),
+            ),
+        )
+    }
+}
+
+fn area_handle_points(rect: egui::Rect) -> [egui::Pos2; 8] {
+    let left = rect.left();
+    let right = rect.right();
+    let top = rect.top();
+    let bottom = rect.bottom();
+    let center = rect.center();
+    [
+        egui::pos2(left, top),
+        egui::pos2(center.x, top),
+        egui::pos2(right, top),
+        egui::pos2(right, center.y),
+        egui::pos2(right, bottom),
+        egui::pos2(center.x, bottom),
+        egui::pos2(left, bottom),
+        egui::pos2(left, center.y),
+    ]
+}
+
+fn hit_area_handle(rect: egui::Rect, position: egui::Pos2, tolerance: f32) -> Option<usize> {
+    area_handle_points(rect)
+        .iter()
+        .position(|point| point.distance(position) <= tolerance)
+}
+
+fn handle_cursor(handle: usize) -> egui::CursorIcon {
+    match handle {
+        0 | 4 => egui::CursorIcon::ResizeNwSe,
+        2 | 6 => egui::CursorIcon::ResizeNeSw,
+        1 | 5 => egui::CursorIcon::ResizeVertical,
+        _ => egui::CursorIcon::ResizeHorizontal,
+    }
+}
+
+fn resize_area(
+    area: &mut WindowArea,
+    handle: usize,
+    delta_x: f32,
+    delta_y: f32,
+    lock: bool,
+    monitor_width: i32,
+    monitor_height: i32,
+) {
+    let mut left = area.x as f32;
+    let mut top = area.y as f32;
+    let mut right = left + area.width as f32;
+    let mut bottom = top + area.height as f32;
+
+    if matches!(handle, 0 | 6 | 7) {
+        left += delta_x;
+    }
+    if matches!(handle, 2..=4) {
+        right += delta_x;
+    }
+    if matches!(handle, 0..=2) {
+        top += delta_y;
+    }
+    if matches!(handle, 4..=6) {
+        bottom += delta_y;
+    }
+
+    if left > right - 16.0 {
+        if matches!(handle, 0 | 6 | 7) {
+            left = right - 16.0;
+        } else {
+            right = left + 16.0;
+        }
+    }
+    if top > bottom - 16.0 {
+        if matches!(handle, 0..=2) {
+            top = bottom - 16.0;
+        } else {
+            bottom = top + 16.0;
+        }
+    }
+
+    if lock {
+        let anchor_left = matches!(handle, 2..=4);
+        let anchor_top = matches!(handle, 4..=6);
+        if matches!(handle, 0 | 2 | 4 | 6) {
+            if delta_x.abs() >= delta_y.abs() {
+                let height = (right - left).max(16.0) * 9.0 / 16.0;
+                if anchor_top {
+                    bottom = top + height;
+                } else {
+                    top = bottom - height;
+                }
+            } else {
+                let width = (bottom - top).max(16.0) * 16.0 / 9.0;
+                if anchor_left {
+                    right = left + width;
+                } else {
+                    left = right - width;
+                }
+            }
+        } else if matches!(handle, 1 | 5) {
+            let width = (bottom - top).max(16.0) * 16.0 / 9.0;
+            let center = (left + right) / 2.0;
+            left = center - width / 2.0;
+            right = center + width / 2.0;
+        } else {
+            let height = (right - left).max(16.0) * 9.0 / 16.0;
+            let center = (top + bottom) / 2.0;
+            top = center - height / 2.0;
+            bottom = center + height / 2.0;
+        }
+    }
+
+    left = left.clamp(0.0, monitor_width.max(16) as f32);
+    top = top.clamp(0.0, monitor_height.max(16) as f32);
+    right = right.clamp(left + 16.0, monitor_width.max(16) as f32);
+    bottom = bottom.clamp(top + 16.0, monitor_height.max(16) as f32);
+    area.x = left.round() as i32;
+    area.y = top.round() as i32;
+    area.width = (right - left).round().max(16.0) as u32;
+    area.height = (bottom - top).round().max(16.0) as u32;
+    area.clamp_to(monitor_width, monitor_height);
+    if lock {
+        let target_height = area.width as f32 * 9.0 / 16.0;
+        if target_height <= area.height as f32 {
+            area.height = target_height.round().max(16.0) as u32;
+        } else {
+            area.width = (area.height as f32 * 16.0 / 9.0).round().max(16.0) as u32;
+        }
+        area.clamp_to(monitor_width, monitor_height);
     }
 }
 
@@ -2164,6 +2439,86 @@ fn modals(app: &mut BorderlessApp, ctx: &egui::Context, p: &Palette) {
         }
     }
 
+    if app.show_add_game {
+        let mut open = true;
+        let mut save = false;
+        let mut cancel = false;
+        let editing = app.manual_edit_index.is_some();
+        egui::Window::new(if editing {
+            "Edit manual game"
+        } else {
+            "Add manual game"
+        })
+        .collapsible(false)
+        .resizable(false)
+        .anchor(Align2::CENTER_CENTER, Vec2::ZERO)
+        .open(&mut open)
+        .show(ctx, |ui| {
+            ui.label(
+                RichText::new("Use this for Epic, GOG, Xbox, or standalone games.")
+                    .size(11.0)
+                    .color(p.muted),
+            );
+            ui.add_space(8.0);
+            egui::Grid::new("manual_game_grid")
+                .num_columns(2)
+                .spacing([12.0, 8.0])
+                .show(ui, |ui| {
+                    ui.label("Name");
+                    ui.add(
+                        egui::TextEdit::singleline(&mut app.manual_draft.name)
+                            .hint_text("Game name")
+                            .desired_width(360.0),
+                    );
+                    ui.end_row();
+                    ui.label("Executable");
+                    ui.add(
+                        egui::TextEdit::singleline(&mut app.manual_draft.executable)
+                            .hint_text(r"C:\Games\Example\Example.exe")
+                            .desired_width(360.0),
+                    );
+                    ui.end_row();
+                    ui.label("Arguments");
+                    ui.add(
+                        egui::TextEdit::singleline(&mut app.manual_draft.args)
+                            .hint_text("Optional launch arguments")
+                            .desired_width(360.0),
+                    );
+                    ui.end_row();
+                    ui.label("Install folder");
+                    ui.add(
+                        egui::TextEdit::singleline(&mut app.manual_draft.install_dir)
+                            .hint_text("Optional; defaults to the executable folder")
+                            .desired_width(360.0),
+                    );
+                    ui.end_row();
+                    ui.label("Icon");
+                    ui.add(
+                        egui::TextEdit::singleline(&mut app.manual_draft.icon)
+                            .hint_text("Optional .ico/.png/.jpg path")
+                            .desired_width(360.0),
+                    );
+                    ui.end_row();
+                });
+            ui.add_space(10.0);
+            ui.horizontal(|ui| {
+                if ui.add(primary_button("Save game", p)).clicked() {
+                    save = true;
+                }
+                if ui.add(secondary_button("Cancel", p)).clicked() {
+                    cancel = true;
+                }
+            });
+        });
+        if save {
+            app.save_manual_game();
+        } else if cancel || !open {
+            app.show_add_game = false;
+            app.manual_edit_index = None;
+            app.manual_draft = crate::config::ManualGame::default();
+        }
+    }
+
     if app.show_about {
         let mut open = true;
         egui::Window::new("About Borderless")
@@ -2204,5 +2559,58 @@ fn modals(app: &mut BorderlessApp, ctx: &egui::Context, p: &Palette) {
         if !open {
             app.show_about = false;
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::resize_area;
+    use crate::config::WindowArea;
+
+    #[test]
+    fn area_resize_keeps_16_9_lock() {
+        let mut area = WindowArea {
+            x: 100,
+            y: 100,
+            width: 1600,
+            height: 900,
+            ..WindowArea::default()
+        };
+        resize_area(&mut area, 4, 160.0, 0.0, true, 5120, 1440);
+        assert_eq!(area.width, 1760);
+        assert_eq!(area.height, 990);
+        assert_eq!(area.x, 100);
+        assert_eq!(area.y, 100);
+    }
+
+    #[test]
+    fn area_resize_lock_stays_16_9_at_monitor_edge() {
+        let mut area = WindowArea {
+            x: 1280,
+            y: 0,
+            width: 2560,
+            height: 1440,
+            ..WindowArea::default()
+        };
+        resize_area(&mut area, 4, 600.0, 0.0, true, 5120, 1440);
+        assert_eq!(area.width, 2560);
+        assert_eq!(area.height, 1440);
+        assert_eq!(area.width * 9, area.height * 16);
+    }
+
+    #[test]
+    fn area_resize_clamps_to_monitor() {
+        let mut area = WindowArea {
+            x: 0,
+            y: 0,
+            width: 600,
+            height: 400,
+            ..WindowArea::default()
+        };
+        resize_area(&mut area, 4, 10_000.0, 10_000.0, false, 5120, 1440);
+        assert!(area.x >= 0);
+        assert!(area.y >= 0);
+        assert!(area.x + area.width as i32 <= 5120);
+        assert!(area.y + area.height as i32 <= 1440);
     }
 }

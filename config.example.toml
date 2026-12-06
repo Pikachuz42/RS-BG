@@ -12,6 +12,7 @@ auto_apply = false      # apply matching profiles automatically
 confirm_restore = true  # ask before restoring a window
 start_with_windows = false  # add Borderless to the current user's Run key
 start_minimized = false     # start hidden in the tray
+close_to_tray = true        # close button hides instead of exiting
 
 [defaults]
 width = 0
@@ -48,6 +49,7 @@ restore_foreground = "Ctrl+Alt+R"
 # game_id = "steam:123456"   # or "riot:valorant"
 # appid = 0
 # install_dir = ""
+# exe_path = ""
 # width = 0
 # height = 0
 # topmost = false
@@ -65,3 +67,11 @@ restore_foreground = "Ctrl+Alt+R"
 # y = 0
 # width = 0
 # height = 0
+#
+# Manual library entries (Epic, GOG, Xbox, standalone):
+# [[manual_games]]
+# name = "Example Game"
+# executable = 'C:\Games\Example\Example.exe'
+# args = ""
+# install_dir = 'C:\Games\Example'
+# icon = ""

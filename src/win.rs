@@ -16,16 +16,16 @@ use windows_sys::Win32::UI::HiDpi::{
     SetProcessDpiAwarenessContext, DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2,
 };
 use windows_sys::Win32::UI::WindowsAndMessaging::{
-    DrawMenuBar, EnumWindows, FindWindowW, GetClassNameW, GetForegroundWindow, GetMenu,
-    GetMenuItemCount, GetWindow, GetWindowLongPtrW, GetWindowRect, GetWindowTextLengthW,
-    GetWindowTextW, GetWindowThreadProcessId, IsIconic, IsWindow, IsWindowVisible, MessageBoxW,
-    RemoveMenu, SetForegroundWindow, SetWindowLongPtrW, SetWindowPos, ShowWindow, GWL_EXSTYLE,
-    GWL_STYLE, GW_OWNER, HWND_NOTOPMOST, HWND_TOPMOST, MB_ICONINFORMATION, MB_OK, MF_BYPOSITION,
-    MF_REMOVE, MONITORINFOF_PRIMARY, SWP_FRAMECHANGED, SWP_NOACTIVATE, SWP_NOMOVE,
-    SWP_NOOWNERZORDER, SWP_NOSIZE, SWP_SHOWWINDOW, SW_HIDE, SW_RESTORE, SW_SHOW, WS_CAPTION,
-    WS_EX_APPWINDOW, WS_EX_CLIENTEDGE, WS_EX_COMPOSITED, WS_EX_DLGMODALFRAME, WS_EX_LAYERED,
-    WS_EX_STATICEDGE, WS_EX_TOOLWINDOW, WS_EX_TOPMOST, WS_EX_WINDOWEDGE, WS_MAXIMIZEBOX,
-    WS_MINIMIZEBOX, WS_SYSMENU, WS_THICKFRAME,
+    AllowSetForegroundWindow, BringWindowToTop, DrawMenuBar, EnumWindows, FindWindowW,
+    GetClassNameW, GetForegroundWindow, GetMenu, GetMenuItemCount, GetWindow, GetWindowLongPtrW,
+    GetWindowRect, GetWindowTextLengthW, GetWindowTextW, GetWindowThreadProcessId, IsIconic,
+    IsWindow, IsWindowVisible, MessageBoxW, RemoveMenu, SetForegroundWindow, SetWindowLongPtrW,
+    SetWindowPos, ShowWindow, ASFW_ANY, GWL_EXSTYLE, GWL_STYLE, GW_OWNER, HWND_NOTOPMOST,
+    HWND_TOPMOST, MB_ICONINFORMATION, MB_OK, MF_BYPOSITION, MF_REMOVE, MONITORINFOF_PRIMARY,
+    SWP_FRAMECHANGED, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOOWNERZORDER, SWP_NOSIZE, SWP_SHOWWINDOW,
+    SW_HIDE, SW_RESTORE, SW_SHOW, WS_CAPTION, WS_EX_APPWINDOW, WS_EX_CLIENTEDGE, WS_EX_COMPOSITED,
+    WS_EX_DLGMODALFRAME, WS_EX_LAYERED, WS_EX_STATICEDGE, WS_EX_TOOLWINDOW, WS_EX_TOPMOST,
+    WS_EX_WINDOWEDGE, WS_MAXIMIZEBOX, WS_MINIMIZEBOX, WS_SYSMENU, WS_THICKFRAME,
 };
 
 const TARGET_STYLES: u32 =
@@ -219,16 +219,23 @@ unsafe extern "system" fn enum_monitor(
 pub fn claim_single_instance() -> bool {
     let name = wide("Local\\BorderlessRustSingleInstance");
     let handle = unsafe { CreateMutexW(std::ptr::null(), 0, name.as_ptr()) };
+    let error = unsafe { GetLastError() };
     if handle.is_null() {
         return true;
     }
 
-    if unsafe { GetLastError() } == ERROR_ALREADY_EXISTS {
+    if error == ERROR_ALREADY_EXISTS {
         unsafe {
             CloseHandle(handle);
         }
-        if let Some(hwnd) = find_window("Borderless") {
+        let class = wide("Window Class");
+        let title = wide("Borderless");
+        let hwnd = unsafe { FindWindowW(class.as_ptr(), title.as_ptr()) };
+        if !hwnd.is_null() {
             unsafe {
+                AllowSetForegroundWindow(ASFW_ANY);
+                BringWindowToTop(hwnd);
+                ShowWindow(hwnd, SW_SHOW);
                 ShowWindow(hwnd, SW_RESTORE);
                 SetForegroundWindow(hwnd);
             }
@@ -239,12 +246,6 @@ pub fn claim_single_instance() -> bool {
     } else {
         true
     }
-}
-
-fn find_window(title: &str) -> Option<HWND> {
-    let title = wide(title);
-    let hwnd = unsafe { FindWindowW(std::ptr::null(), title.as_ptr()) };
-    (!hwnd.is_null()).then_some(hwnd)
 }
 
 fn show_message(text: &str) {

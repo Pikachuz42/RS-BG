@@ -10,12 +10,13 @@ use windows_sys::Win32::UI::Shell::{
     Shell_NotifyIconW, NIF_ICON, NIF_MESSAGE, NIF_TIP, NIM_ADD, NIM_DELETE, NOTIFYICONDATAW,
 };
 use windows_sys::Win32::UI::WindowsAndMessaging::{
-    AppendMenuW, CreatePopupMenu, CreateWindowExW, DefWindowProcW, DestroyMenu, DestroyWindow,
-    DispatchMessageW, GetCursorPos, GetMessageW, GetWindowLongPtrW, LoadCursorW, LoadIconW,
-    PostMessageW, PostQuitMessage, RegisterClassW, SetForegroundWindow, SetWindowLongPtrW,
-    TrackPopupMenu, TranslateMessage, GWLP_USERDATA, IDC_ARROW, IDI_APPLICATION, MF_SEPARATOR,
-    MF_STRING, MSG, TPM_RETURNCMD, TPM_RIGHTBUTTON, WM_APP, WM_CLOSE, WM_DESTROY, WM_LBUTTONDBLCLK,
-    WM_LBUTTONUP, WM_RBUTTONUP, WNDCLASSW,
+    AppendMenuW, CreateIconFromResourceEx, CreatePopupMenu, CreateWindowExW, DefWindowProcW,
+    DestroyIcon, DestroyMenu, DestroyWindow, DispatchMessageW, GetCursorPos, GetMessageW,
+    GetWindowLongPtrW, LoadCursorW, LoadIconW, PostMessageW, PostQuitMessage, RegisterClassW,
+    SetForegroundWindow, SetWindowLongPtrW, TrackPopupMenu, TranslateMessage, GWLP_USERDATA,
+    IDC_ARROW, IDI_APPLICATION, LR_DEFAULTCOLOR, MF_SEPARATOR, MF_STRING, MSG, TPM_RETURNCMD,
+    TPM_RIGHTBUTTON, WM_APP, WM_CLOSE, WM_DESTROY, WM_LBUTTONDBLCLK, WM_LBUTTONUP, WM_RBUTTONUP,
+    WNDCLASSW,
 };
 
 const TRAY_ID: u32 = 1;
@@ -86,7 +87,22 @@ fn tray_thread(ctx: egui::Context, sender: Sender<TrayEvent>, init: Sender<Resul
         let class_name = wide("BorderlessTrayWindow");
         let title = wide("Borderless");
         let module = GetModuleHandleW(null());
-        let icon = LoadIconW(null_mut(), IDI_APPLICATION);
+        const ICON_BYTES: &[u8] = include_bytes!("../assets/icon.ico");
+        let app_icon = CreateIconFromResourceEx(
+            ICON_BYTES.as_ptr(),
+            ICON_BYTES.len() as u32,
+            1,
+            0x0003_0000,
+            32,
+            32,
+            LR_DEFAULTCOLOR,
+        );
+        let custom_icon = !app_icon.is_null();
+        let icon = if custom_icon {
+            app_icon
+        } else {
+            LoadIconW(null_mut(), IDI_APPLICATION)
+        };
         let cursor = LoadCursorW(null_mut(), IDC_ARROW);
         let wc = WNDCLASSW {
             style: 0,
@@ -120,6 +136,9 @@ fn tray_thread(ctx: egui::Context, sender: Sender<TrayEvent>, init: Sender<Resul
             null(),
         );
         if hwnd.is_null() {
+            if custom_icon {
+                DestroyIcon(icon);
+            }
             let _ = init.send(Err("Could not create the tray window.".into()));
             return;
         }
@@ -137,6 +156,9 @@ fn tray_thread(ctx: egui::Context, sender: Sender<TrayEvent>, init: Sender<Resul
         }
 
         if Shell_NotifyIconW(NIM_ADD, &nid) == 0 {
+            if custom_icon {
+                DestroyIcon(icon);
+            }
             DestroyWindow(hwnd);
             let _ = init.send(Err("Could not add the tray icon.".into()));
             return;
@@ -156,6 +178,9 @@ fn tray_thread(ctx: egui::Context, sender: Sender<TrayEvent>, init: Sender<Resul
         let context = Box::from_raw(context_ptr);
         Shell_NotifyIconW(NIM_DELETE, &context.nid);
         drop(context);
+        if custom_icon {
+            DestroyIcon(icon);
+        }
     }
 }
 
@@ -174,15 +199,13 @@ unsafe extern "system" fn tray_wndproc(
     match message {
         value if value == WM_APP + 1 => {
             let mouse_message = (lparam as usize & 0xffff) as u32;
-            match mouse_message {
-                WM_LBUTTONUP | WM_LBUTTONDBLCLK => {
-                    let _ = context.sender.send(TrayEvent::Show);
-                    context.ctx.request_repaint();
-                }
-                WM_RBUTTONUP => unsafe {
+            if let Some(event) = left_click_event(mouse_message) {
+                let _ = context.sender.send(event);
+                context.ctx.request_repaint();
+            } else if mouse_message == WM_RBUTTONUP {
+                unsafe {
                     show_menu(hwnd, context);
-                },
-                _ => {}
+                }
             }
             0
         }
@@ -246,6 +269,25 @@ unsafe fn show_menu(hwnd: HWND, context: &TrayContext) {
     }
 }
 
+fn left_click_event(message: u32) -> Option<TrayEvent> {
+    matches!(message, WM_LBUTTONUP | WM_LBUTTONDBLCLK).then_some(TrayEvent::Show)
+}
+
 fn wide(text: &str) -> Vec<u16> {
     text.encode_utf16().chain(std::iter::once(0)).collect()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{left_click_event, TrayEvent};
+    use windows_sys::Win32::UI::WindowsAndMessaging::{
+        WM_LBUTTONDBLCLK, WM_LBUTTONUP, WM_RBUTTONUP,
+    };
+
+    #[test]
+    fn maps_left_clicks_to_show() {
+        assert_eq!(left_click_event(WM_LBUTTONUP), Some(TrayEvent::Show));
+        assert_eq!(left_click_event(WM_LBUTTONDBLCLK), Some(TrayEvent::Show));
+        assert_eq!(left_click_event(WM_RBUTTONUP), None);
+    }
 }

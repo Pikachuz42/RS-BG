@@ -29,7 +29,7 @@ mod win;
 fn main() -> eframe::Result<()> {
     win::enable_dpi_awareness();
     if !win::claim_single_instance() {
-        return Ok(());
+        std::process::exit(0);
     }
     effects::recover_stale_state();
     install_panic_hook();
