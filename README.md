@@ -279,7 +279,8 @@ Build the portable ZIP and installer with:
 This runs the release build, creates `dist\RustBorderless-0.4.3-win64.zip`, compiles
 [`installer.iss`](installer.iss) with Inno Setup 6, and optionally signs the
 artifacts. The setup executable is written to
-`dist\RustBorderless-0.4.3-setup.exe`.
+`dist\RustBorderless-0.4.3-setup.exe`. A `dist\SHA256SUMS.txt` file is generated
+for verifying the downloaded artifacts.
 
 If script execution is blocked by policy:
 
