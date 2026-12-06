@@ -1,0 +1,5 @@
+/target
+/dist
+/demo-config.toml
+/screenshot-*.png
+!screenshot.png

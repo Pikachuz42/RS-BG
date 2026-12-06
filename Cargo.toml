@@ -1,0 +1,43 @@
+[package]
+name = "borderless"
+version = "0.3.0"
+edition = "2021"
+rust-version = "1.95"
+license = "GPL-2.0-or-later"
+description = "A modern Borderless Gaming replacement for Windows"
+
+[dependencies]
+eframe = { version = "0.38", default-features = false, features = [
+    "clipboard",
+    "default_fonts",
+    "glow",
+    "links",
+    "system_fonts",
+] }
+serde = { version = "1", features = ["derive"] }
+toml = "1"
+image = { version = "0.25", default-features = false, features = ["ico", "jpeg", "png"] }
+windows = { version = "0.62", features = [
+    "Win32_Foundation",
+    "Win32_Media_Audio",
+    "Win32_System_Com",
+    "Win32_System_Com_StructuredStorage",
+    "Win32_System_Variant",
+] }
+windows-sys = { version = "0.59", features = [
+    "Win32_Foundation",
+    "Win32_Graphics_Gdi",
+    "Win32_Security",
+    "Win32_System_LibraryLoader",
+    "Win32_System_Registry",
+    "Win32_System_Threading",
+    "Win32_UI_HiDpi",
+    "Win32_UI_Input_KeyboardAndMouse",
+    "Win32_UI_Shell",
+    "Win32_UI_WindowsAndMessaging",
+] }
+
+[profile.release]
+opt-level = "s"
+lto = true
+strip = true

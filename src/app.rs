@@ -1,0 +1,1393 @@
+use std::collections::{HashMap, HashSet, VecDeque};
+use std::path::{Path, PathBuf};
+use std::process::Command;
+use std::time::{Duration, Instant};
+
+use eframe::egui;
+
+use crate::audio::AudioMute;
+use crate::config::{Config, ConfigFile, Favorite, Theme, WindowArea, WindowSettings};
+use crate::effects::{CursorHider, TaskbarHider};
+use crate::geometry::Rect;
+use crate::hotkeys::{HotkeyEvent, HotkeyManager};
+use crate::library::{Game, GameSource};
+use crate::riot;
+use crate::startup;
+use crate::steam;
+use crate::tray::{TrayEvent, TrayIcon};
+use crate::win::{self, ApplyOptions, WindowInfo, WindowSnapshot};
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Tab {
+    Library,
+    Windows,
+    Profiles,
+    Settings,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum StatusKind {
+    Info,
+    Success,
+    Warning,
+    Error,
+}
+
+#[derive(Clone, Debug)]
+pub struct LogEntry {
+    pub at: Instant,
+    pub message: String,
+    pub kind: StatusKind,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum LaunchPhase {
+    Waiting,
+    ChooseWindow,
+    Failed(String),
+}
+
+pub struct PendingLaunch {
+    pub game_id: String,
+    pub appid: Option<u32>,
+    pub game_name: String,
+    pub install_dir: PathBuf,
+    pub expected_process: String,
+    pub profile_index: Option<usize>,
+    pub settings: WindowSettings,
+    pub baseline: HashSet<isize>,
+    pub candidates: Vec<WindowInfo>,
+    pub started: Instant,
+    pub last_poll: Instant,
+    pub phase: LaunchPhase,
+}
+
+pub struct BorderlessApp {
+    pub config_file: ConfigFile,
+    pub windows: Vec<WindowInfo>,
+    pub steam_games: Vec<Game>,
+    pub steam_error: Option<String>,
+    pub game_search: String,
+    pub selected_game: Option<String>,
+    pub library_edit: WindowSettings,
+    pub pending_launch: Option<PendingLaunch>,
+    pub game_icons: HashMap<String, Option<egui::TextureHandle>>,
+    pub tray: Option<TrayIcon>,
+    pub hide_on_start: bool,
+    pub tab: Tab,
+    pub search: String,
+    pub selected_window: Option<isize>,
+    pub selected_favorite: Option<usize>,
+    pub favorite_draft: Option<Favorite>,
+    pub edit: WindowSettings,
+    pub favorite_name: String,
+    pub snapshots: HashMap<isize, WindowSnapshot>,
+    pub auto_applied: HashSet<isize>,
+    pub taskbar_users: HashSet<isize>,
+    pub cursor_users: HashSet<isize>,
+    pub taskbar: TaskbarHider,
+    pub cursor: CursorHider,
+    pub mute: AudioMute,
+    pub last_audio_sync: Instant,
+    pub hotkeys: HotkeyManager,
+    pub last_refresh: Instant,
+    pub status: LogEntry,
+    pub log: VecDeque<LogEntry>,
+    pub applied_theme: Option<Theme>,
+    pub dirty: bool,
+    pub pending_restore: Option<isize>,
+    pub pending_reset: bool,
+    pub show_about: bool,
+}
+
+impl BorderlessApp {
+    pub fn new(cc: &eframe::CreationContext<'_>, start_minimized: bool) -> Self {
+        let (config_file, note) = ConfigFile::load_or_init();
+        let hotkeys = HotkeyManager::start(&config_file.config.hotkeys);
+        let (tray, tray_error) = match TrayIcon::start(cc.egui_ctx.clone()) {
+            Ok(tray) => (Some(tray), None),
+            Err(error) => (None, Some(error)),
+        };
+        let hide_on_start = start_minimized && tray.is_some();
+        let mut app = Self {
+            config_file,
+            windows: Vec::new(),
+            steam_games: Vec::new(),
+            steam_error: None,
+            game_search: String::new(),
+            selected_game: None,
+            library_edit: WindowSettings::default(),
+            pending_launch: None,
+            game_icons: HashMap::new(),
+            tray,
+            hide_on_start,
+            tab: Tab::Library,
+            search: String::new(),
+            selected_window: None,
+            selected_favorite: None,
+            favorite_draft: None,
+            edit: WindowSettings::default(),
+            favorite_name: String::new(),
+            snapshots: HashMap::new(),
+            auto_applied: HashSet::new(),
+            taskbar_users: HashSet::new(),
+            cursor_users: HashSet::new(),
+            taskbar: TaskbarHider::new(),
+            cursor: CursorHider::new(),
+            mute: AudioMute::new(),
+            last_audio_sync: Instant::now() - Duration::from_secs(60),
+            hotkeys,
+            last_refresh: Instant::now() - Duration::from_secs(60),
+            status: LogEntry {
+                at: Instant::now(),
+                message: "Ready.".into(),
+                kind: StatusKind::Info,
+            },
+            log: VecDeque::new(),
+            applied_theme: None,
+            dirty: false,
+            pending_restore: None,
+            pending_reset: false,
+            show_about: false,
+        };
+
+        let theme = app.theme();
+        crate::ui::apply_theme(&cc.egui_ctx, theme);
+        app.applied_theme = Some(theme);
+        app.refresh_windows();
+        app.reload_library();
+        if app.steam_games.is_empty() {
+            app.tab = Tab::Windows;
+        } else if let Some(game) = app.steam_games.first() {
+            let id = game.id.clone();
+            app.select_game(id);
+        }
+        app.poll_hotkeys();
+
+        if let Some(note) = note {
+            app.log(note, StatusKind::Info);
+        }
+        if let Some(error) = tray_error {
+            app.log(
+                format!("Tray icon unavailable: {error}"),
+                StatusKind::Warning,
+            );
+            if start_minimized {
+                cc.egui_ctx
+                    .send_viewport_cmd(egui::ViewportCommand::Visible(true));
+            }
+        }
+        if app.config_file.config.general.start_with_windows && !startup::is_enabled() {
+            if let Err(error) =
+                startup::set_enabled(true, app.config_file.config.general.start_minimized)
+            {
+                app.log(
+                    format!("Could not enable Windows startup: {error}"),
+                    StatusKind::Error,
+                );
+            }
+        }
+
+        app
+    }
+
+    pub fn config(&self) -> &Config {
+        &self.config_file.config
+    }
+
+    pub fn theme(&self) -> Theme {
+        self.config_file.config.general.theme
+    }
+
+    pub fn selected_info(&self) -> Option<&WindowInfo> {
+        let key = self.selected_window?;
+        self.windows.iter().find(|window| window.key() == key)
+    }
+
+    pub fn filtered_windows(&self) -> Vec<WindowInfo> {
+        let needle = self.search.trim().to_lowercase();
+        self.windows
+            .iter()
+            .filter(|window| {
+                needle.is_empty()
+                    || window.title.to_lowercase().contains(&needle)
+                    || window.process.to_lowercase().contains(&needle)
+            })
+            .cloned()
+            .collect()
+    }
+
+    pub fn reload_library(&mut self) {
+        let mut games = Vec::new();
+        let mut errors = Vec::new();
+        match steam::discover_games() {
+            Ok(mut found) => games.append(&mut found),
+            Err(error) => errors.push(format!("Steam: {error}")),
+        }
+        games.extend(riot::discover_games());
+        games.sort_by_key(|game| game.name.to_lowercase());
+        self.steam_games = games;
+        self.game_icons.clear();
+        self.steam_error = if self.steam_games.is_empty() {
+            Some(if errors.is_empty() {
+                "No local Steam or Riot games were found.".to_string()
+            } else {
+                errors.join("  ")
+            })
+        } else {
+            None
+        };
+        if !self
+            .selected_game
+            .as_ref()
+            .is_some_and(|id| self.steam_games.iter().any(|game| &game.id == id))
+        {
+            self.selected_game = None;
+        }
+        if self.selected_game.is_none() {
+            if let Some(id) = self.steam_games.first().map(|game| game.id.clone()) {
+                self.select_game(id);
+            }
+        }
+    }
+
+    pub fn selected_game_info(&self) -> Option<&Game> {
+        let id = self.selected_game.as_deref()?;
+        self.steam_games.iter().find(|game| game.id == id)
+    }
+
+    pub fn game_icon(&mut self, ctx: &egui::Context, game: &Game) -> Option<egui::TextureHandle> {
+        if let Some(cached) = self.game_icons.get(&game.id) {
+            return cached.clone();
+        }
+        let texture = game.icon.as_deref().and_then(|path| load_icon(ctx, path));
+        self.game_icons.insert(game.id.clone(), texture.clone());
+        texture
+    }
+
+    pub fn filtered_games(&self) -> Vec<Game> {
+        let needle = self.game_search.trim().to_lowercase();
+        self.steam_games
+            .iter()
+            .filter(|game| {
+                needle.is_empty()
+                    || game.name.to_lowercase().contains(&needle)
+                    || game.meta_label().to_lowercase().contains(&needle)
+                    || game.source_label().to_lowercase().contains(&needle)
+            })
+            .cloned()
+            .collect()
+    }
+
+    pub fn select_game(&mut self, id: impl Into<String>) {
+        self.selected_game = Some(id.into());
+        self.tab = Tab::Library;
+        self.load_library_edit();
+    }
+
+    pub fn profile_for_game(&self, game: &Game) -> Option<usize> {
+        self.config().favorites.iter().position(|favorite| {
+            favorite.game_id.as_deref() == Some(game.id.as_str())
+                || (game.appid().is_some() && favorite.appid == game.appid())
+        })
+    }
+
+    fn load_library_edit(&mut self) {
+        let Some(game) = self.selected_game_info() else {
+            return;
+        };
+        let mut settings = self
+            .profile_for_game(game)
+            .and_then(|index| self.config().favorites.get(index))
+            .map(Favorite::settings)
+            .unwrap_or_else(|| self.config_file.config.defaults.clone());
+        if settings.area.is_none() {
+            settings.area = Some(self.default_area());
+        }
+        self.library_edit = settings;
+    }
+
+    fn launch_game(&self, game: &Game) -> Result<(), String> {
+        match &game.source {
+            GameSource::Steam { appid } => steam::launch(*appid),
+            GameSource::Riot { product } => riot::launch(product),
+        }
+    }
+
+    fn default_area(&self) -> WindowArea {
+        let monitors = win::monitors();
+        let monitor = monitors
+            .iter()
+            .find(|monitor| monitor.primary)
+            .or_else(|| monitors.first());
+        match monitor {
+            Some(monitor) => WindowArea {
+                monitor: monitor.index,
+                device: monitor.device.clone(),
+                ..WindowArea::default()
+            },
+            None => WindowArea::default(),
+        }
+    }
+
+    pub fn launch_selected_game(&mut self) {
+        let Some(game) = self.selected_game_info().cloned() else {
+            self.log("Select a game first.", StatusKind::Error);
+            return;
+        };
+        let baseline: HashSet<isize> = self.windows.iter().map(WindowInfo::key).collect();
+        let mut profile_index = self.profile_for_game(&game);
+        let settings = self.library_edit.clone();
+        if let Some(index) = profile_index {
+            if let Some(favorite) = self.config_file.config.favorites.get_mut(index) {
+                favorite.game_id = Some(game.id.clone());
+                favorite.appid = game.appid();
+                favorite.install_dir = Some(game.install_dir.to_string_lossy().into_owned());
+                if !game.process.is_empty() {
+                    favorite.process = game.process.clone();
+                }
+                favorite.area = settings.area.clone();
+                favorite.width = settings.width;
+                favorite.height = settings.height;
+                favorite.topmost = settings.topmost;
+                favorite.remove_menu = settings.remove_menu;
+                favorite.strip_extra_styles = settings.strip_extra_styles;
+                favorite.hide_taskbar = settings.hide_taskbar;
+                favorite.hide_cursor = settings.hide_cursor;
+                favorite.mute_background = settings.mute_background;
+            }
+            let _ = self.config_file.save();
+        } else if !game.process.is_empty() {
+            let mut favorite = Favorite {
+                name: game.name.clone(),
+                process: game.process.clone(),
+                game_id: Some(game.id.clone()),
+                appid: game.appid(),
+                install_dir: Some(game.install_dir.to_string_lossy().into_owned()),
+                width: settings.width,
+                height: settings.height,
+                area: settings.area.clone(),
+                topmost: settings.topmost,
+                remove_menu: settings.remove_menu,
+                strip_extra_styles: settings.strip_extra_styles,
+                hide_taskbar: settings.hide_taskbar,
+                hide_cursor: settings.hide_cursor,
+                mute_background: settings.mute_background,
+                enabled: true,
+                ..Favorite::default()
+            };
+            favorite.normalize();
+            self.config_file.config.favorites.push(favorite);
+            profile_index = Some(self.config_file.config.favorites.len() - 1);
+            let _ = self.config_file.save();
+        }
+
+        if let Err(error) = self.launch_game(&game) {
+            self.log(error, StatusKind::Error);
+            return;
+        }
+        self.pending_launch = Some(PendingLaunch {
+            game_id: game.id.clone(),
+            appid: game.appid(),
+            game_name: game.name.clone(),
+            install_dir: game.install_dir.clone(),
+            expected_process: game.process.clone(),
+            profile_index,
+            settings,
+            baseline,
+            candidates: Vec::new(),
+            started: Instant::now(),
+            last_poll: Instant::now() - Duration::from_secs(1),
+            phase: LaunchPhase::Waiting,
+        });
+        self.log(
+            format!("Launching '{}'; waiting for its window.", game.name),
+            StatusKind::Info,
+        );
+    }
+
+    pub fn launch_selected_game_only(&mut self) {
+        let Some(game) = self.selected_game_info().cloned() else {
+            return;
+        };
+        match self.launch_game(&game) {
+            Ok(()) => self.log(
+                format!("Asked {} to launch '{}'.", game.source_label(), game.name),
+                StatusKind::Success,
+            ),
+            Err(error) => self.log(error, StatusKind::Error),
+        }
+    }
+
+    pub fn save_library_profile(&mut self) {
+        let Some(game) = self.selected_game_info().cloned() else {
+            return;
+        };
+        let mut settings = self.library_edit.clone();
+        settings.normalize();
+        if let Some(index) = self.profile_for_game(&game) {
+            if let Some(favorite) = self.config_file.config.favorites.get_mut(index) {
+                favorite.name = game.name.clone();
+                favorite.game_id = Some(game.id.clone());
+                favorite.appid = game.appid();
+                favorite.install_dir = Some(game.install_dir.to_string_lossy().into_owned());
+                if !game.process.is_empty() {
+                    favorite.process = game.process.clone();
+                }
+                favorite.area = settings.area.clone();
+                favorite.width = settings.width;
+                favorite.height = settings.height;
+                favorite.topmost = settings.topmost;
+                favorite.remove_menu = settings.remove_menu;
+                favorite.strip_extra_styles = settings.strip_extra_styles;
+                favorite.hide_taskbar = settings.hide_taskbar;
+                favorite.hide_cursor = settings.hide_cursor;
+                favorite.mute_background = settings.mute_background;
+            }
+        } else {
+            let mut favorite = Favorite {
+                name: game.name.clone(),
+                process: game.process.clone(),
+                game_id: Some(game.id.clone()),
+                appid: game.appid(),
+                install_dir: Some(game.install_dir.to_string_lossy().into_owned()),
+                width: settings.width,
+                height: settings.height,
+                area: settings.area.clone(),
+                topmost: settings.topmost,
+                remove_menu: settings.remove_menu,
+                strip_extra_styles: settings.strip_extra_styles,
+                hide_taskbar: settings.hide_taskbar,
+                hide_cursor: settings.hide_cursor,
+                mute_background: settings.mute_background,
+                enabled: true,
+                ..Favorite::default()
+            };
+            favorite.normalize();
+            self.config_file.config.favorites.push(favorite);
+        }
+        self.auto_applied.clear();
+        match self.config_file.save() {
+            Ok(()) => self.log(
+                format!("Saved a profile for '{}'.", game.name),
+                StatusKind::Success,
+            ),
+            Err(error) => self.log(error, StatusKind::Error),
+        }
+        self.dirty = false;
+    }
+
+    pub fn open_game_folder(&mut self) {
+        let Some(game) = self.selected_game_info() else {
+            return;
+        };
+        if let Err(error) = Command::new("explorer.exe").arg(&game.install_dir).spawn() {
+            self.log(
+                format!("Could not open game folder: {error}"),
+                StatusKind::Error,
+            );
+        }
+    }
+
+    pub fn poll_launch(&mut self) {
+        let Some(pending) = self.pending_launch.as_ref() else {
+            return;
+        };
+        if pending.phase != LaunchPhase::Waiting && pending.phase != LaunchPhase::ChooseWindow {
+            return;
+        }
+        if pending.last_poll.elapsed() < Duration::from_millis(500) {
+            return;
+        }
+        if pending.started.elapsed() > Duration::from_secs(180) {
+            let game_name = pending.game_name.clone();
+            if let Some(pending) = &mut self.pending_launch {
+                pending.phase =
+                    LaunchPhase::Failed("Timed out waiting for the game window.".into());
+            }
+            self.log(
+                format!("Timed out waiting for '{game_name}'."),
+                StatusKind::Error,
+            );
+            return;
+        }
+
+        let (baseline, install_dir, expected_process, profile_index, settings, started) = {
+            let pending = self.pending_launch.as_ref().expect("pending launch");
+            (
+                pending.baseline.clone(),
+                pending.install_dir.clone(),
+                pending.expected_process.clone(),
+                pending.profile_index,
+                pending.settings.clone(),
+                pending.started,
+            )
+        };
+        let windows = win::enumerate_windows();
+        let profile = profile_index.and_then(|index| self.config().favorites.get(index).cloned());
+        let candidates: Vec<WindowInfo> = windows
+            .iter()
+            .filter(|window| !baseline.contains(&window.key()))
+            .filter(|window| !is_steam_window(window))
+            .filter(|window| {
+                let expected = !expected_process.is_empty()
+                    && window.process.eq_ignore_ascii_case(&expected_process);
+                profile
+                    .as_ref()
+                    .is_some_and(|profile| profile.matches(&window.title, &window.process))
+                    || expected
+                    || (expected_process.is_empty()
+                        && window
+                            .exe_path
+                            .as_deref()
+                            .is_some_and(|path| path_is_under(path, &install_dir)))
+            })
+            .cloned()
+            .collect();
+
+        if let Some(profile) = profile.as_ref() {
+            if let Some(window) = candidates
+                .iter()
+                .find(|window| profile.matches(&window.title, &window.process))
+            {
+                let hwnd = window.hwnd;
+                let key = window.key();
+                self.pending_launch = None;
+                self.windows = windows;
+                self.apply_to_window(hwnd, key, &settings, "Game launch");
+                return;
+            }
+        }
+
+        if !candidates.is_empty() {
+            let show_picker = profile.is_none() || started.elapsed() > Duration::from_secs(4);
+            if let Some(pending) = &mut self.pending_launch {
+                pending.candidates = candidates;
+                if show_picker {
+                    pending.phase = LaunchPhase::ChooseWindow;
+                }
+                pending.last_poll = Instant::now();
+            }
+        } else if let Some(pending) = &mut self.pending_launch {
+            pending.last_poll = Instant::now();
+        }
+        self.windows = windows;
+    }
+
+    pub fn choose_launch_window(&mut self, key: isize) {
+        let Some(pending) = self.pending_launch.take() else {
+            return;
+        };
+        let Some(window) = pending
+            .candidates
+            .iter()
+            .find(|window| window.key() == key)
+            .cloned()
+        else {
+            self.pending_launch = Some(pending);
+            return;
+        };
+
+        let settings = pending.settings.clone();
+        if let Some(index) = pending.profile_index {
+            if let Some(favorite) = self.config_file.config.favorites.get_mut(index) {
+                favorite.game_id = Some(pending.game_id.clone());
+                favorite.appid = pending.appid;
+                favorite.process = window.process.clone();
+                favorite.title = String::new();
+                favorite.area = settings.area.clone();
+                favorite.topmost = settings.topmost;
+                favorite.remove_menu = settings.remove_menu;
+                favorite.strip_extra_styles = settings.strip_extra_styles;
+                favorite.hide_taskbar = settings.hide_taskbar;
+                favorite.hide_cursor = settings.hide_cursor;
+                favorite.mute_background = settings.mute_background;
+            }
+        } else {
+            let mut favorite = Favorite {
+                name: pending.game_name.clone(),
+                process: window.process.clone(),
+                title: String::new(),
+                game_id: Some(pending.game_id.clone()),
+                appid: pending.appid,
+                install_dir: Some(pending.install_dir.to_string_lossy().into_owned()),
+                area: settings.area.clone(),
+                width: settings.width,
+                height: settings.height,
+                topmost: settings.topmost,
+                remove_menu: settings.remove_menu,
+                strip_extra_styles: settings.strip_extra_styles,
+                hide_taskbar: settings.hide_taskbar,
+                hide_cursor: settings.hide_cursor,
+                mute_background: settings.mute_background,
+                enabled: true,
+            };
+            favorite.normalize();
+            self.config_file.config.favorites.push(favorite);
+        }
+        self.config_file.config.normalize();
+        let _ = self.config_file.save();
+        self.windows = win::enumerate_windows();
+        self.apply_to_window(window.hwnd, window.key(), &settings, "Game launch");
+        self.log(
+            format!("Added '{}' to profiles.", pending.game_name),
+            StatusKind::Success,
+        );
+    }
+
+    pub fn cancel_launch(&mut self) {
+        if let Some(pending) = self.pending_launch.take() {
+            self.log(
+                format!("Stopped waiting for '{}'.", pending.game_name),
+                StatusKind::Info,
+            );
+        }
+    }
+
+    pub fn log(&mut self, message: impl Into<String>, kind: StatusKind) {
+        let entry = LogEntry {
+            at: Instant::now(),
+            message: message.into(),
+            kind,
+        };
+        self.status = entry.clone();
+        self.log.push_front(entry);
+        self.log.truncate(7);
+    }
+
+    pub fn mark_dirty(&mut self) {
+        self.dirty = true;
+    }
+
+    pub fn select_window(&mut self, key: isize) {
+        if self.selected_window == Some(key) {
+            return;
+        }
+        self.selected_window = Some(key);
+        self.load_edit_for_selected();
+    }
+
+    pub fn select_favorite(&mut self, index: usize) {
+        if let Some(favorite) = self.config_file.config.favorites.get(index) {
+            self.selected_favorite = Some(index);
+            self.favorite_draft = Some(favorite.clone());
+            self.tab = Tab::Profiles;
+        }
+    }
+
+    pub fn new_favorite(&mut self) {
+        let draft = if let Some(window) = self.selected_info().cloned() {
+            Favorite {
+                name: window.title.chars().take(48).collect(),
+                process: window.process.clone(),
+                title: String::new(),
+                width: self.edit.width,
+                height: self.edit.height,
+                topmost: self.edit.topmost,
+                remove_menu: self.edit.remove_menu,
+                strip_extra_styles: self.edit.strip_extra_styles,
+                hide_taskbar: self.edit.hide_taskbar,
+                hide_cursor: self.edit.hide_cursor,
+                mute_background: self.edit.mute_background,
+                area: self.edit.area.clone(),
+                enabled: true,
+                ..Favorite::default()
+            }
+        } else {
+            Favorite {
+                name: "New profile".into(),
+                ..Favorite::default()
+            }
+        };
+        self.selected_favorite = None;
+        self.favorite_draft = Some(draft);
+        self.tab = Tab::Profiles;
+    }
+
+    pub fn save_favorite_draft(&mut self) {
+        let Some(mut draft) = self.favorite_draft.clone() else {
+            return;
+        };
+        draft.normalize();
+        if let Some(index) = self.selected_favorite {
+            if index < self.config_file.config.favorites.len() {
+                self.config_file.config.favorites[index] = draft.clone();
+            }
+        } else {
+            self.config_file.config.favorites.push(draft.clone());
+            self.selected_favorite = Some(self.config_file.config.favorites.len() - 1);
+        }
+        self.favorite_draft = Some(draft.clone());
+        self.auto_applied.clear();
+        match self.config_file.save() {
+            Ok(()) => self.log(
+                format!("Saved profile '{}'.", draft.name),
+                StatusKind::Success,
+            ),
+            Err(error) => self.log(error, StatusKind::Error),
+        }
+        self.dirty = false;
+    }
+
+    pub fn delete_favorite(&mut self, index: usize) {
+        if index >= self.config_file.config.favorites.len() {
+            return;
+        }
+        let removed = self.config_file.config.favorites.remove(index);
+        self.selected_favorite = None;
+        self.favorite_draft = None;
+        self.auto_applied.clear();
+        match self.config_file.save() {
+            Ok(()) => self.log(
+                format!("Deleted profile '{}'.", removed.name),
+                StatusKind::Info,
+            ),
+            Err(error) => self.log(error, StatusKind::Error),
+        }
+        self.dirty = false;
+    }
+
+    pub fn save_current_as_favorite(&mut self) {
+        let Some(window) = self.selected_info().cloned() else {
+            return;
+        };
+        let name = if self.favorite_name.trim().is_empty() {
+            window.title.clone()
+        } else {
+            self.favorite_name.trim().to_string()
+        };
+        let process = if window.process.starts_with("pid ") {
+            String::new()
+        } else {
+            window.process.clone()
+        };
+        let title = if process.is_empty() {
+            window.title.clone()
+        } else {
+            String::new()
+        };
+        let mut favorite = Favorite {
+            name,
+            process,
+            title,
+            area: self.edit.area.clone(),
+            width: self.edit.width,
+            height: self.edit.height,
+            topmost: self.edit.topmost,
+            remove_menu: self.edit.remove_menu,
+            strip_extra_styles: self.edit.strip_extra_styles,
+            hide_taskbar: self.edit.hide_taskbar,
+            hide_cursor: self.edit.hide_cursor,
+            mute_background: self.edit.mute_background,
+            enabled: true,
+            ..Favorite::default()
+        };
+        favorite.normalize();
+        self.config_file.config.favorites.push(favorite.clone());
+        self.favorite_name.clear();
+        self.auto_applied.clear();
+        match self.config_file.save() {
+            Ok(()) => self.log(
+                format!("Saved '{}' as a profile.", favorite.name),
+                StatusKind::Success,
+            ),
+            Err(error) => self.log(error, StatusKind::Error),
+        }
+        self.dirty = false;
+    }
+
+    pub fn apply_favorite_to_selected(&mut self, index: usize) {
+        let Some(favorite) = self.config_file.config.favorites.get(index).cloned() else {
+            return;
+        };
+        if let Some(window) = self.selected_info().cloned() {
+            let source = format!("Applied profile '{}'", favorite.name);
+            self.apply_to_window(window.hwnd, window.key(), &favorite.settings(), &source);
+        } else {
+            self.log("Select a window first.", StatusKind::Error);
+        }
+    }
+
+    pub fn apply_selected(&mut self) {
+        let Some(window) = self.selected_info().cloned() else {
+            return;
+        };
+        let settings = self.edit.clone();
+        self.apply_to_window(window.hwnd, window.key(), &settings, "Applied borderless");
+    }
+
+    fn apply_to_window(
+        &mut self,
+        hwnd: windows_sys::Win32::Foundation::HWND,
+        key: isize,
+        settings: &WindowSettings,
+        source: &str,
+    ) {
+        let options = ApplyOptions {
+            target: self.target_rect(settings),
+            width: settings.width,
+            height: settings.height,
+            topmost: settings.topmost,
+            remove_menu: settings.remove_menu,
+            strip_extra_styles: settings.strip_extra_styles,
+        };
+        if let std::collections::hash_map::Entry::Vacant(entry) = self.snapshots.entry(key) {
+            if let Some(snapshot) = win::snapshot(hwnd) {
+                entry.insert(snapshot);
+            }
+        }
+        let existing = self.snapshots.get(&key).copied();
+        match win::apply(hwnd, &options, existing) {
+            Ok((snapshot, message)) => {
+                self.snapshots.insert(key, snapshot);
+                self.apply_effects(key, hwnd, settings);
+                let suffix = if settings.remove_menu {
+                    " Menus were removed and cannot be restored."
+                } else {
+                    ""
+                };
+                self.log(format!("{source}: {message}.{suffix}"), StatusKind::Success);
+                self.reload_windows();
+            }
+            Err(error) => self.log(error, StatusKind::Error),
+        }
+    }
+
+    fn target_rect(&self, settings: &WindowSettings) -> Option<Rect> {
+        let area = settings.area.as_ref()?;
+        let monitors = win::monitors();
+        let monitor = monitors
+            .iter()
+            .find(|monitor| {
+                !area.device.is_empty() && monitor.device.eq_ignore_ascii_case(&area.device)
+            })
+            .or_else(|| monitors.get(area.monitor))?;
+        let mut area = area.clone();
+        area.clamp_to(monitor.rect.w, monitor.rect.h);
+        if area.is_full_monitor() {
+            Some(monitor.rect)
+        } else {
+            Some(Rect::new(
+                monitor.rect.x + area.x,
+                monitor.rect.y + area.y,
+                area.width as i32,
+                area.height as i32,
+            ))
+        }
+    }
+
+    fn apply_effects(
+        &mut self,
+        key: isize,
+        hwnd: windows_sys::Win32::Foundation::HWND,
+        settings: &WindowSettings,
+    ) {
+        if settings.hide_taskbar {
+            self.taskbar.hide();
+            self.taskbar_users.insert(key);
+        } else {
+            self.taskbar_users.remove(&key);
+            if self.taskbar_users.is_empty() {
+                self.taskbar.show();
+            }
+        }
+
+        if settings.hide_cursor {
+            self.cursor.hide();
+            self.cursor_users.insert(key);
+        } else {
+            self.cursor_users.remove(&key);
+            if self.cursor_users.is_empty() {
+                self.cursor.show();
+            }
+        }
+
+        if settings.mute_background {
+            self.mute.add(key, win::window_pid(hwnd));
+        } else {
+            self.mute.remove(key);
+        }
+        self.mute.sync(win::foreground_pid().unwrap_or(0));
+        self.last_audio_sync = Instant::now();
+    }
+
+    fn remove_effects(&mut self, key: isize) {
+        self.taskbar_users.remove(&key);
+        if self.taskbar_users.is_empty() {
+            self.taskbar.show();
+        }
+        self.cursor_users.remove(&key);
+        if self.cursor_users.is_empty() {
+            self.cursor.show();
+        }
+        self.mute.remove(key);
+    }
+
+    pub fn restore_selected(&mut self) {
+        let Some(key) = self.selected_window else {
+            return;
+        };
+        if self.config_file.config.general.confirm_restore {
+            self.pending_restore = Some(key);
+        } else {
+            self.restore_key(key);
+        }
+    }
+
+    pub fn restore_key(&mut self, key: isize) {
+        let Some(window) = self
+            .windows
+            .iter()
+            .find(|window| window.key() == key)
+            .cloned()
+        else {
+            self.snapshots.remove(&key);
+            self.remove_effects(key);
+            self.pending_restore = None;
+            return;
+        };
+        let Some(snapshot) = self.snapshots.remove(&key) else {
+            self.log(
+                "This window has no saved original state.",
+                StatusKind::Error,
+            );
+            self.pending_restore = None;
+            return;
+        };
+        match win::restore(window.hwnd, snapshot) {
+            Ok(()) => {
+                self.auto_applied.insert(key);
+                self.remove_effects(key);
+                self.log(format!("Restored '{}'.", window.title), StatusKind::Success);
+                self.pending_restore = None;
+                self.reload_windows();
+            }
+            Err(error) => {
+                self.snapshots.insert(key, snapshot);
+                self.log(error, StatusKind::Error);
+            }
+        }
+    }
+
+    pub fn toggle_topmost(&mut self, key: isize, topmost: bool) {
+        let Some(window) = self
+            .windows
+            .iter()
+            .find(|window| window.key() == key)
+            .cloned()
+        else {
+            return;
+        };
+        match win::set_topmost(window.hwnd, topmost) {
+            Ok(()) => {
+                self.log(
+                    format!(
+                        "{} '{}'.",
+                        if topmost { "Pinned" } else { "Unpinned" },
+                        window.title
+                    ),
+                    StatusKind::Success,
+                );
+                self.reload_windows();
+            }
+            Err(error) => self.log(error, StatusKind::Error),
+        }
+    }
+
+    pub fn save_config(&mut self) {
+        self.config_file.config.normalize();
+        match self.config_file.save() {
+            Ok(()) => {
+                self.dirty = false;
+                self.log(
+                    format!("Saved config to {}.", self.config_file.path.display()),
+                    StatusKind::Success,
+                );
+            }
+            Err(error) => self.log(error, StatusKind::Error),
+        }
+    }
+
+    pub fn reload_config(&mut self) {
+        match self.config_file.reload() {
+            Ok(()) => {
+                self.dirty = false;
+                self.restart_hotkeys();
+                self.auto_applied.clear();
+                self.log("Reloaded config from disk.", StatusKind::Success);
+                self.refresh_windows();
+            }
+            Err(error) => self.log(error, StatusKind::Error),
+        }
+    }
+
+    pub fn reset_config(&mut self) {
+        match self.config_file.reset() {
+            Ok(()) => {
+                self.dirty = false;
+                self.restart_hotkeys();
+                self.auto_applied.clear();
+                self.pending_reset = false;
+                self.log("Config reset to the template.", StatusKind::Success);
+                self.refresh_windows();
+            }
+            Err(error) => self.log(error, StatusKind::Error),
+        }
+    }
+
+    pub fn restart_hotkeys(&mut self) {
+        self.hotkeys = HotkeyManager::start(&self.config_file.config.hotkeys);
+        self.poll_hotkeys();
+    }
+
+    pub fn open_config_folder(&mut self) {
+        if let Some(folder) = self.config_file.path.parent() {
+            if let Err(error) = Command::new("explorer.exe").arg(folder).spawn() {
+                self.log(
+                    format!("Could not open config folder: {error}"),
+                    StatusKind::Error,
+                );
+            }
+        }
+    }
+
+    pub fn open_config_file(&mut self) {
+        if let Err(error) = Command::new("notepad.exe")
+            .arg(&self.config_file.path)
+            .spawn()
+        {
+            self.log(
+                format!("Could not open config file: {error}"),
+                StatusKind::Error,
+            );
+        }
+    }
+
+    pub fn refresh_windows(&mut self) {
+        self.reload_windows();
+        self.auto_apply_favorites();
+    }
+
+    fn reload_windows(&mut self) {
+        let previous = self.selected_window;
+        self.windows = win::enumerate_windows();
+        let keys: HashSet<isize> = self.windows.iter().map(WindowInfo::key).collect();
+        self.auto_applied.retain(|key| keys.contains(key));
+        self.snapshots.retain(|key, _| keys.contains(key));
+        self.taskbar_users.retain(|key| keys.contains(key));
+        self.cursor_users.retain(|key| keys.contains(key));
+        if self.taskbar_users.is_empty() {
+            self.taskbar.show();
+        }
+        if self.cursor_users.is_empty() {
+            self.cursor.show();
+        }
+        self.mute.retain(&keys, win::foreground_pid().unwrap_or(0));
+        if previous.is_some_and(|key| !keys.contains(&key)) {
+            self.selected_window = None;
+        }
+        if self.selected_window.is_none() {
+            self.selected_window = self.windows.first().map(WindowInfo::key);
+            if self.selected_window.is_some() {
+                self.load_edit_for_selected();
+            }
+        }
+        self.last_refresh = Instant::now();
+    }
+
+    fn load_edit_for_selected(&mut self) {
+        let Some(window) = self.selected_info().cloned() else {
+            self.edit = self.config_file.config.defaults.clone();
+            return;
+        };
+        let mut settings = self
+            .config_file
+            .config
+            .favorites
+            .iter()
+            .find(|favorite| favorite.matches(&window.title, &window.process))
+            .map(Favorite::settings)
+            .unwrap_or_else(|| self.config_file.config.defaults.clone());
+        if settings.area.is_none() {
+            let monitors = win::monitors();
+            if let Some(monitor) = monitors
+                .iter()
+                .find(|monitor| monitor.rect == window.monitor)
+                .or_else(|| monitors.first())
+            {
+                let mut area = WindowArea {
+                    monitor: monitor.index,
+                    device: monitor.device.clone(),
+                    ..WindowArea::default()
+                };
+                if settings.width > 0 && settings.height > 0 {
+                    area.width = settings.width;
+                    area.height = settings.height;
+                    area.x = (monitor.rect.w - settings.width as i32) / 2;
+                    area.y = (monitor.rect.h - settings.height as i32) / 2;
+                    area.clamp_to(monitor.rect.w, monitor.rect.h);
+                }
+                settings.area = Some(area);
+            }
+        }
+        self.edit = settings;
+        self.favorite_name = window.title.chars().take(48).collect();
+    }
+
+    fn auto_apply_favorites(&mut self) {
+        if !self.config_file.config.general.auto_apply {
+            return;
+        }
+        let favorites = self.config_file.config.favorites.clone();
+        let mut actions = Vec::new();
+        for window in &self.windows {
+            let key = window.key();
+            if self.snapshots.contains_key(&key) || self.auto_applied.contains(&key) {
+                continue;
+            }
+            if let Some(favorite) = favorites
+                .iter()
+                .find(|favorite| favorite.matches(&window.title, &window.process))
+                .cloned()
+            {
+                actions.push((window.hwnd, key, window.title.clone(), favorite));
+            }
+        }
+
+        if actions.is_empty() {
+            return;
+        }
+
+        let mut changed = false;
+        for (hwnd, key, title, favorite) in actions {
+            let settings = favorite.settings();
+            let options = ApplyOptions {
+                target: self.target_rect(&settings),
+                width: settings.width,
+                height: settings.height,
+                topmost: settings.topmost,
+                remove_menu: settings.remove_menu,
+                strip_extra_styles: settings.strip_extra_styles,
+            };
+            if let std::collections::hash_map::Entry::Vacant(entry) = self.snapshots.entry(key) {
+                if let Some(snapshot) = win::snapshot(hwnd) {
+                    entry.insert(snapshot);
+                }
+            }
+            let existing = self.snapshots.get(&key).copied();
+            match win::apply(hwnd, &options, existing) {
+                Ok((snapshot, message)) => {
+                    self.snapshots.insert(key, snapshot);
+                    self.auto_applied.insert(key);
+                    self.apply_effects(key, hwnd, &settings);
+                    self.log(
+                        format!(
+                            "Auto-applied '{}' to '{}': {message}.",
+                            favorite.name, title
+                        ),
+                        StatusKind::Success,
+                    );
+                    changed = true;
+                }
+                Err(error) => {
+                    self.auto_applied.insert(key);
+                    self.log(
+                        format!("Auto-apply failed for '{title}': {error}"),
+                        StatusKind::Error,
+                    );
+                }
+            }
+        }
+
+        if changed {
+            self.reload_windows();
+        }
+    }
+
+    pub fn poll_hotkeys(&mut self) {
+        loop {
+            match self.hotkeys.try_recv() {
+                Ok(HotkeyEvent::ToggleForeground) => self.toggle_foreground(),
+                Ok(HotkeyEvent::RestoreForeground) => self.restore_foreground(),
+                Ok(HotkeyEvent::Error(error)) => self.log(error, StatusKind::Error),
+                Err(std::sync::mpsc::TryRecvError::Empty) => break,
+                Err(std::sync::mpsc::TryRecvError::Disconnected) => break,
+            }
+        }
+    }
+
+    fn foreground_target(&self) -> Option<isize> {
+        let hwnd = win::foreground_window()?;
+        if win::is_own_window(hwnd) {
+            return None;
+        }
+        Some(hwnd as isize)
+    }
+
+    fn toggle_foreground(&mut self) {
+        let Some(key) = self.foreground_target() else {
+            self.log("No foreground window to toggle.", StatusKind::Info);
+            return;
+        };
+        if self.snapshots.contains_key(&key) {
+            self.restore_key(key);
+            return;
+        }
+        let Some(window) = self
+            .windows
+            .iter()
+            .find(|window| window.key() == key)
+            .cloned()
+        else {
+            self.log(
+                "Foreground window is not in the list yet.",
+                StatusKind::Info,
+            );
+            self.refresh_windows();
+            return;
+        };
+        let settings = self.config_file.config.defaults.clone();
+        self.apply_to_window(window.hwnd, key, &settings, "Hotkey");
+    }
+
+    fn restore_foreground(&mut self) {
+        let Some(key) = self.foreground_target() else {
+            self.log("No foreground window to restore.", StatusKind::Info);
+            return;
+        };
+        if self.snapshots.contains_key(&key) {
+            self.restore_key(key);
+        } else {
+            self.log("Foreground window has no saved state.", StatusKind::Info);
+        }
+    }
+}
+
+impl eframe::App for BorderlessApp {
+    fn ui(&mut self, ui: &mut egui::Ui, _frame: &mut eframe::Frame) {
+        self.poll_hotkeys();
+        self.poll_tray(ui.ctx());
+        if self.hide_on_start {
+            self.hide_on_start = false;
+            win::hide_main_window();
+            ui.ctx()
+                .send_viewport_cmd(egui::ViewportCommand::Visible(false));
+        }
+
+        let theme = self.theme();
+        if self.applied_theme != Some(theme) {
+            crate::ui::apply_theme(ui.ctx(), theme);
+            self.applied_theme = Some(theme);
+        }
+
+        if ui
+            .ctx()
+            .input(|input| input.modifiers.command && input.key_pressed(egui::Key::S))
+        {
+            self.save_config();
+        }
+
+        let refresh = Duration::from_millis(self.config().general.refresh_ms);
+        if self.last_refresh.elapsed() >= refresh {
+            self.refresh_windows();
+        }
+        self.poll_launch();
+
+        if self.mute.is_active() && self.last_audio_sync.elapsed() >= Duration::from_millis(700) {
+            self.mute.sync(win::foreground_pid().unwrap_or(0));
+            self.last_audio_sync = Instant::now();
+        }
+
+        crate::ui::draw(self, ui);
+        ui.ctx().request_repaint_after(Duration::from_millis(200));
+    }
+}
+
+impl BorderlessApp {
+    pub fn hide_to_tray(&mut self, ctx: &egui::Context) {
+        win::hide_main_window();
+        ctx.send_viewport_cmd(egui::ViewportCommand::Visible(false));
+        self.log("Minimized to the tray.", StatusKind::Info);
+    }
+
+    fn show_window(&mut self, ctx: &egui::Context) {
+        win::show_main_window();
+        ctx.send_viewport_cmd(egui::ViewportCommand::Visible(true));
+        ctx.send_viewport_cmd(egui::ViewportCommand::Minimized(false));
+        ctx.send_viewport_cmd(egui::ViewportCommand::Focus);
+    }
+
+    fn poll_tray(&mut self, ctx: &egui::Context) {
+        let events: Vec<TrayEvent> = self
+            .tray
+            .as_ref()
+            .map(|tray| std::iter::from_fn(|| tray.poll()).collect())
+            .unwrap_or_default();
+        for event in events {
+            match event {
+                TrayEvent::Show => self.show_window(ctx),
+                TrayEvent::Hide => self.hide_to_tray(ctx),
+                TrayEvent::Exit => ctx.send_viewport_cmd(egui::ViewportCommand::Close),
+            }
+        }
+    }
+
+    pub fn apply_startup_settings(&mut self) {
+        let enabled = self.config_file.config.general.start_with_windows;
+        let minimized = self.config_file.config.general.start_minimized;
+        match startup::set_enabled(enabled, minimized) {
+            Ok(()) => self.log(
+                if enabled {
+                    "Windows startup enabled."
+                } else {
+                    "Windows startup disabled."
+                },
+                StatusKind::Success,
+            ),
+            Err(error) => self.log(error, StatusKind::Error),
+        }
+    }
+}
+
+impl Drop for BorderlessApp {
+    fn drop(&mut self) {
+        if self.dirty {
+            let _ = self.config_file.save();
+        }
+        self.hotkeys.stop();
+    }
+}
+
+fn load_icon(ctx: &egui::Context, path: &Path) -> Option<egui::TextureHandle> {
+    let image = image::open(path).ok()?;
+    let rgba = image.to_rgba8();
+    let thumbnail = image::imageops::thumbnail(&rgba, 96, 144);
+    let color = egui::ColorImage::from_rgba_unmultiplied(
+        [thumbnail.width() as usize, thumbnail.height() as usize],
+        thumbnail.as_raw(),
+    );
+    Some(ctx.load_texture(
+        format!("game-icon-{}", path.display()),
+        color,
+        egui::TextureOptions::LINEAR,
+    ))
+}
+
+fn is_steam_window(window: &WindowInfo) -> bool {
+    matches!(
+        window.process.to_ascii_lowercase().as_str(),
+        "steam.exe" | "steamwebhelper.exe" | "gameoverlayui.exe"
+    )
+}
+
+fn path_is_under(path: &str, root: &Path) -> bool {
+    let path = path.replace('/', "\\").to_ascii_lowercase();
+    let root = root
+        .to_string_lossy()
+        .replace('/', "\\")
+        .to_ascii_lowercase();
+    path == root
+        || path
+            .strip_prefix(&root)
+            .is_some_and(|suffix| suffix.starts_with('\\'))
+}

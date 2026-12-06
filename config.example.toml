@@ -1,0 +1,67 @@
+# Borderless - configuration
+#
+# This file is created on first launch. Edit it with the app or by hand.
+# Settings changed in the UI are written here when you press Save or exit.
+#
+# width/height = 0 means "fill the monitor".
+
+[general]
+theme = "dark"          # "dark" or "light"
+refresh_ms = 1500       # how often the window list refreshes
+auto_apply = false      # apply matching profiles automatically
+confirm_restore = true  # ask before restoring a window
+start_with_windows = false  # add Borderless to the current user's Run key
+start_minimized = false     # start hidden in the tray
+
+[defaults]
+width = 0
+height = 0
+topmost = false
+remove_menu = false
+strip_extra_styles = true
+hide_taskbar = false
+hide_cursor = false
+mute_background = false
+
+# The launch area is relative to the selected monitor.
+# width/height = 0 means "fill the monitor".
+[defaults.area]
+monitor = 0
+device = ""
+x = 0
+y = 0
+width = 0
+height = 0
+
+[hotkeys]
+enabled = true
+toggle_foreground = "Ctrl+Alt+B"
+restore_foreground = "Ctrl+Alt+R"
+
+# Profiles match by executable name, title substring, or both.
+# Add entries in the app, or uncomment and edit this example:
+#
+# [[favorites]]
+# name = "Example Game"
+# process = "example.exe"
+# title = ""
+# game_id = "steam:123456"   # or "riot:valorant"
+# appid = 0
+# install_dir = ""
+# width = 0
+# height = 0
+# topmost = false
+# remove_menu = false
+# strip_extra_styles = true
+# hide_taskbar = false
+# hide_cursor = false
+# mute_background = false
+# enabled = true
+#
+# [favorites.area]
+# monitor = 0
+# device = ""
+# x = 0
+# y = 0
+# width = 0
+# height = 0
