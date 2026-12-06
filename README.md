@@ -81,12 +81,14 @@ with a build suffix (`Icarus-3.0.39.161024-Shipping-...`) are recognised by the
 game name. If detection cannot decide, the candidate list is shown so you can
 pick the window yourself; that pick is saved too.
 
-**Refresh exe** re-reads the game's executable and writes its process name and
-path into the profile, so the profile keeps matching after a game update moved
-or renamed its executable. When the game is running its window is used and the
-area is applied; otherwise the executable is resolved from the install folder
-(the saved path when it still exists, else a `*Shipping.exe` or the largest
-non-launcher executable).
+The **Game profile** card shows what the saved profile matches and flags a
+recorded executable that no longer exists. **Re-detect exe** — or **Apply to
+running game** when the game is already open — re-reads the executable and
+writes its process name and path into the profile, so the profile keeps matching
+after a game update moved or renamed its executable. When the game is running
+its window is used and the area is applied; otherwise the executable is resolved
+from the install folder (the saved path when it still exists, else a
+`*Shipping.exe` or the largest non-launcher executable).
 
 For Epic, GOG, Xbox, or standalone games, use **Add** and enter the executable,
 optional arguments, install folder, and optional icon path. Manual entries are

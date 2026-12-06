@@ -550,6 +550,33 @@ impl BorderlessApp {
         self.dirty = false;
     }
 
+    /// Windows currently on screen that belong to `game`.
+    fn game_windows(&self, game: &Game, profile: Option<&Favorite>) -> Vec<WindowInfo> {
+        self.windows
+            .iter()
+            .filter(|window| !is_steam_window(window))
+            .filter(|window| {
+                profile.is_some_and(|profile| {
+                    profile.matches(&window.title, &window.process, window.exe_path.as_deref())
+                }) || window
+                    .exe_path
+                    .as_deref()
+                    .is_some_and(|path| crate::config::path_is_under(path, &game.install_dir))
+            })
+            .cloned()
+            .collect()
+    }
+
+    /// The window of `game` that is currently on screen, if the game is running.
+    pub fn game_window(&self, game: &Game) -> Option<WindowInfo> {
+        let profile = self
+            .profile_for_game(game)
+            .and_then(|index| self.config().favorites.get(index))
+            .cloned();
+        let windows = self.game_windows(game, profile.as_ref());
+        pick_game_window(&windows, &game.name, profile.as_ref()).cloned()
+    }
+
     /// Re-read the selected game's executable and write it into its profile.
     ///
     /// A running window is the best source and also gets the area applied; when
@@ -566,35 +593,22 @@ impl BorderlessApp {
             .cloned();
         let settings = self.library_edit.clone();
 
-        let candidates: Vec<WindowInfo> = self
-            .windows
-            .iter()
-            .filter(|window| !is_steam_window(window))
-            .filter(|window| {
-                profile.as_ref().is_some_and(|profile| {
-                    profile.matches(&window.title, &window.process, window.exe_path.as_deref())
-                }) || window
-                    .exe_path
-                    .as_deref()
-                    .is_some_and(|path| crate::config::path_is_under(path, &game.install_dir))
-            })
-            .cloned()
-            .collect();
-
-        if let Some(window) = pick_game_window(&candidates, &game.name, profile.as_ref()) {
+        if let Some(window) = self.game_window(&game) {
             let hwnd = window.hwnd;
             let key = window.key();
             let process = window.process.clone();
             write_profile(
                 &mut self.config_file.config.favorites,
                 profile_index,
-                &game.name,
-                &game.id,
-                game.appid(),
-                &game.install_dir,
-                &window.process,
-                window.exe_path.clone(),
-                &settings,
+                &ProfileDraft {
+                    game_name: &game.name,
+                    game_id: &game.id,
+                    appid: game.appid(),
+                    install_dir: &game.install_dir,
+                    process: &window.process,
+                    exe_path: window.exe_path.clone(),
+                    settings: &settings,
+                },
             );
             self.config_file.config.normalize();
             match self.config_file.save() {
@@ -637,13 +651,15 @@ impl BorderlessApp {
         write_profile(
             &mut self.config_file.config.favorites,
             profile_index,
-            &game.name,
-            &game.id,
-            game.appid(),
-            &game.install_dir,
-            &process,
-            Some(path.to_string_lossy().into_owned()),
-            &settings,
+            &ProfileDraft {
+                game_name: &game.name,
+                game_id: &game.id,
+                appid: game.appid(),
+                install_dir: &game.install_dir,
+                process: &process,
+                exe_path: Some(path.to_string_lossy().into_owned()),
+                settings: &settings,
+            },
         );
         self.config_file.config.normalize();
         match self.config_file.save() {
@@ -1831,39 +1847,46 @@ fn update_profile_for_window(
     write_profile(
         favorites,
         pending.profile_index,
-        &pending.game_name,
-        &pending.game_id,
-        pending.appid,
-        &pending.install_dir,
-        &window.process,
-        window.exe_path.clone(),
-        &pending.settings,
+        &ProfileDraft {
+            game_name: &pending.game_name,
+            game_id: &pending.game_id,
+            appid: pending.appid,
+            install_dir: &pending.install_dir,
+            process: &window.process,
+            exe_path: window.exe_path.clone(),
+            settings: &pending.settings,
+        },
     );
 }
 
+/// Everything a game profile is made of.
+pub(crate) struct ProfileDraft<'a> {
+    pub game_name: &'a str,
+    pub game_id: &'a str,
+    pub appid: Option<u32>,
+    pub install_dir: &'a Path,
+    pub process: &'a str,
+    pub exe_path: Option<String>,
+    pub settings: &'a WindowSettings,
+}
+
 /// Create or update the profile that belongs to a game.
-#[allow(clippy::too_many_arguments)]
 fn write_profile(
     favorites: &mut Vec<Favorite>,
     profile_index: Option<usize>,
-    game_name: &str,
-    game_id: &str,
-    appid: Option<u32>,
-    install_dir: &Path,
-    process: &str,
-    exe_path: Option<String>,
-    settings: &WindowSettings,
+    draft: &ProfileDraft<'_>,
 ) {
+    let settings = draft.settings;
     if let Some(index) = profile_index {
         let Some(favorite) = favorites.get_mut(index) else {
             return;
         };
-        favorite.game_id = Some(game_id.to_string());
-        favorite.appid = appid;
-        favorite.process = process.to_string();
+        favorite.game_id = Some(draft.game_id.to_string());
+        favorite.appid = draft.appid;
+        favorite.process = draft.process.to_string();
         favorite.title = String::new();
-        favorite.exe_path = exe_path;
-        favorite.install_dir = Some(install_dir.to_string_lossy().into_owned());
+        favorite.exe_path = draft.exe_path.clone();
+        favorite.install_dir = Some(draft.install_dir.to_string_lossy().into_owned());
         favorite.area = settings.area.clone();
         favorite.width = settings.width;
         favorite.height = settings.height;
@@ -1877,13 +1900,13 @@ fn write_profile(
     }
 
     let mut favorite = Favorite {
-        name: game_name.to_string(),
-        process: process.to_string(),
+        name: draft.game_name.to_string(),
+        process: draft.process.to_string(),
         title: String::new(),
-        game_id: Some(game_id.to_string()),
-        appid,
-        install_dir: Some(install_dir.to_string_lossy().into_owned()),
-        exe_path,
+        game_id: Some(draft.game_id.to_string()),
+        appid: draft.appid,
+        install_dir: Some(draft.install_dir.to_string_lossy().into_owned()),
+        exe_path: draft.exe_path.clone(),
         area: settings.area.clone(),
         width: settings.width,
         height: settings.height,
