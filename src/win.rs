@@ -51,6 +51,9 @@ pub struct WindowInfo {
     pub monitor: Rect,
     pub topmost: bool,
     pub borderless: bool,
+    /// Minimized windows have an off-screen rect and must not be re-applied
+    /// until they are restored.
+    pub minimized: bool,
 }
 
 #[derive(Clone, Debug)]
@@ -333,6 +336,7 @@ unsafe extern "system" fn enum_window(hwnd: HWND, lparam: LPARAM) -> BOOL {
         monitor,
         topmost: ex_style & WS_EX_TOPMOST != 0,
         borderless: style & (WS_CAPTION | WS_THICKFRAME) == 0,
+        minimized: unsafe { IsIconic(hwnd) } != 0,
     });
 
     1

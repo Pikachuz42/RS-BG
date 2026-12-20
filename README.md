@@ -19,7 +19,7 @@ everything else.
 - **Start with Windows**, **start hidden in the tray**, and **close-to-tray** options.
 - Tray icon with Show, Hide to tray, and Exit; a **Hide** button in the header.
 - Profiles can match by executable path, process name, title substring, or a combination.
-- Automatic re-apply when a game resets its window shortly after launch.
+- Automatic re-apply whenever a managed game resets its window (for example Phasmophobia when a lobby or level loads).
 - Live list of visible, ownerless top-level windows with process and size.
 - Apply borderless mode with optional topmost, menu removal, and extended-style cleanup.
 - Hide the Windows taskbar and/or the system cursor; both restore automatically.
@@ -272,10 +272,12 @@ a launch, tray, or window-placement problem. The log is local and is not uploade
   panel. Open the tray overflow and pin RustBorderless.
 - **The X button does not exit** — **Close button hides to tray** is enabled by
   default. Use tray **Exit**, or disable the setting.
-- **The game ignores the area** — some games reset their window after startup.
-  RustBorderless retries for a few seconds; you can also press **Re-apply**. If the
-  game forces exclusive fullscreen, use its own borderless/fullscreen mode.
-  Window geometry cannot change the internal render resolution.
+- **The game ignores the area** — some games reset their window later (for
+  example when a lobby or level loads). While a window is managed RustBorderless
+  keeps watching it and re-applies the area automatically; **Restore** stops the
+  watch. Minimized windows are left alone until they come back. If the game
+  forces exclusive fullscreen, use its own borderless/fullscreen mode. Window
+  geometry cannot change the internal render resolution.
 - **I want to stop a profile from applying** — use **Restore & disable
   profile** in the Windows tab, or disable the profile under Profiles. Restore
   alone prevents re-application for that window in the current session, but a
