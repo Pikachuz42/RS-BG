@@ -52,13 +52,19 @@ pub enum LaunchPhase {
     Failed(String),
 }
 
-pub struct ReapplyState {
-    pub key: isize,
+/// A window that has been made borderless and is kept that way.
+///
+/// The watch lives as long as the window is managed: games can reset their
+/// window to their own size/style at any time (Phasmophobia does it when a
+/// lobby or level loads), and the watch puts the applied state back.
+pub struct WindowWatch {
     pub settings: WindowSettings,
-    pub until: Instant,
     pub next: Instant,
     pub attempts: u32,
 }
+
+/// How many times in a row a window may be re-applied before giving up.
+const REAPPLY_MAX_ATTEMPTS: u32 = 5;
 
 pub struct PendingLaunch {
     pub game_id: String,
@@ -96,7 +102,7 @@ pub struct BorderlessApp {
     pub selected_game: Option<String>,
     pub library_edit: WindowSettings,
     pub pending_launch: Option<PendingLaunch>,
-    pub reapply: Option<ReapplyState>,
+    pub watchers: HashMap<isize, WindowWatch>,
     pub game_icons: HashMap<String, Option<egui::TextureHandle>>,
     pub tray: Option<TrayIcon>,
     pub repaint_ticker: Option<thread::JoinHandle<()>>,
@@ -150,7 +156,7 @@ impl BorderlessApp {
             selected_game: None,
             library_edit: WindowSettings::default(),
             pending_launch: None,
-            reapply: None,
+            watchers: HashMap::new(),
             game_icons: HashMap::new(),
             tray,
             repaint_ticker: None,
@@ -750,52 +756,71 @@ impl BorderlessApp {
     }
 
     fn poll_reapply(&mut self) {
-        let Some(state) = self.reapply.take() else {
+        if self.watchers.is_empty() {
             return;
-        };
+        }
         let now = Instant::now();
-        if now > state.until {
-            return;
-        }
-        if now < state.next {
-            self.reapply = Some(state);
-            return;
-        }
-        let Some(window) = self
-            .windows
+        let due: Vec<(isize, WindowSettings)> = self
+            .watchers
             .iter()
-            .find(|window| window.key() == state.key)
-            .cloned()
-        else {
-            return;
-        };
-        let Some(target) = self.target_rect(&state.settings) else {
-            return;
-        };
-        let rect_ok = rect_near(window.rect, target);
-        let topmost_ok = !state.settings.topmost || window.topmost;
-        if rect_ok && window.borderless && topmost_ok {
-            self.reapply = Some(ReapplyState {
-                next: now + Duration::from_millis(700),
-                ..state
-            });
-            return;
-        }
-        if state.attempts >= 5 {
-            self.log(
-                "The game window kept resetting itself; stopped re-applying.",
-                StatusKind::Warning,
-            );
-            return;
-        }
-        let attempts = state.attempts + 1;
-        let key = state.key;
-        let settings = state.settings;
-        self.apply_to_window(window.hwnd, key, &settings, "Re-applied after window reset");
-        if let Some(mut refreshed) = self.reapply.take() {
-            refreshed.attempts = attempts;
-            refreshed.next = Instant::now() + Duration::from_millis(800);
-            self.reapply = Some(refreshed);
+            .filter(|(_, watch)| now >= watch.next)
+            .map(|(key, watch)| (*key, watch.settings.clone()))
+            .collect();
+
+        for (key, settings) in due {
+            let Some(window) = self
+                .windows
+                .iter()
+                .find(|window| window.key() == key)
+                .cloned()
+            else {
+                // The window list is refreshed regularly; a missing window is
+                // gone and its watch is dropped when the list is reloaded.
+                continue;
+            };
+            if window.minimized {
+                // Leave a minimized window alone until it comes back.
+                if let Some(watch) = self.watchers.get_mut(&key) {
+                    watch.next = now + Duration::from_millis(700);
+                }
+                continue;
+            }
+            let Some(target) = self.target_rect(&settings) else {
+                // No area to check against; look again later.
+                if let Some(watch) = self.watchers.get_mut(&key) {
+                    watch.next = now + Duration::from_millis(700);
+                }
+                continue;
+            };
+            if window_is_applied(&window, &settings, target) {
+                if let Some(watch) = self.watchers.get_mut(&key) {
+                    watch.attempts = 0;
+                    watch.next = now + Duration::from_millis(700);
+                }
+                continue;
+            }
+            let attempts = self
+                .watchers
+                .get(&key)
+                .map(|watch| watch.attempts)
+                .unwrap_or(0);
+            if attempts >= REAPPLY_MAX_ATTEMPTS {
+                self.watchers.remove(&key);
+                self.log(
+                    "The window kept resetting itself; stopped re-applying.",
+                    StatusKind::Warning,
+                );
+                continue;
+            }
+            if let Some(watch) = self.watchers.get_mut(&key) {
+                watch.attempts = attempts + 1;
+                watch.next = now + Duration::from_millis(800);
+            }
+            self.apply_to_window(window.hwnd, key, &settings, "Re-applied after window reset");
+            // apply_to_window installs a fresh watch; keep the attempt budget.
+            if let Some(watch) = self.watchers.get_mut(&key) {
+                watch.attempts = attempts + 1;
+            }
         }
     }
 
@@ -1202,13 +1227,14 @@ impl BorderlessApp {
                     ""
                 };
                 self.log(format!("{source}: {message}.{suffix}"), StatusKind::Success);
-                self.reapply = Some(ReapplyState {
+                self.watchers.insert(
                     key,
-                    settings: settings.clone(),
-                    until: Instant::now() + Duration::from_secs(8),
-                    next: Instant::now() + Duration::from_millis(700),
-                    attempts: 0,
-                });
+                    WindowWatch {
+                        settings: settings.clone(),
+                        next: Instant::now() + Duration::from_millis(700),
+                        attempts: 0,
+                    },
+                );
                 self.reload_windows();
             }
             Err(error) => self.log(error, StatusKind::Error),
@@ -1297,9 +1323,7 @@ impl BorderlessApp {
     }
 
     pub fn restore_key(&mut self, key: isize) {
-        if self.reapply.as_ref().is_some_and(|state| state.key == key) {
-            self.reapply = None;
-        }
+        self.watchers.remove(&key);
         let Some(window) = self
             .windows
             .iter()
@@ -1340,7 +1364,7 @@ impl BorderlessApp {
             self.log("No managed windows to restore.", StatusKind::Info);
             return;
         }
-        self.reapply = None;
+        self.watchers.clear();
         for key in keys {
             self.restore_key(key);
         }
@@ -1386,6 +1410,12 @@ impl BorderlessApp {
         };
         match win::set_topmost(window.hwnd, topmost) {
             Ok(()) => {
+                // Keep the watch in step so it does not undo the pin.
+                if let Some(watch) = self.watchers.get_mut(&key) {
+                    watch.settings.topmost = topmost;
+                    watch.attempts = 0;
+                    watch.next = Instant::now() + Duration::from_millis(700);
+                }
                 self.log(
                     format!(
                         "{} '{}'.",
@@ -1480,6 +1510,7 @@ impl BorderlessApp {
         let keys: HashSet<isize> = self.windows.iter().map(WindowInfo::key).collect();
         self.auto_applied.retain(|key| keys.contains(key));
         self.snapshots.retain(|key, _| keys.contains(key));
+        self.watchers.retain(|key, _| keys.contains(key));
         self.taskbar_users.retain(|key| keys.contains(key));
         self.cursor_users.retain(|key| keys.contains(key));
         if self.taskbar_users.is_empty() {
@@ -1597,13 +1628,14 @@ impl BorderlessApp {
                         ),
                         StatusKind::Success,
                     );
-                    self.reapply = Some(ReapplyState {
+                    self.watchers.insert(
                         key,
-                        settings: settings.clone(),
-                        until: Instant::now() + Duration::from_secs(8),
-                        next: Instant::now() + Duration::from_millis(700),
-                        attempts: 0,
-                    });
+                        WindowWatch {
+                            settings: settings.clone(),
+                            next: Instant::now() + Duration::from_millis(700),
+                            attempts: 0,
+                        },
+                    );
                     changed = true;
                 }
                 Err(error) => {
@@ -1798,6 +1830,11 @@ fn rect_near(left: Rect, right: Rect) -> bool {
         && (left.y - right.y).abs() <= 2
         && (left.w - right.w).abs() <= 2
         && (left.h - right.h).abs() <= 2
+}
+
+/// True while `window` still looks the way the applied settings asked for.
+fn window_is_applied(window: &WindowInfo, settings: &WindowSettings, target: Rect) -> bool {
+    window.borderless && (!settings.topmost || window.topmost) && rect_near(window.rect, target)
 }
 
 fn append_log_line(kind: StatusKind, message: &str) {
@@ -2053,7 +2090,7 @@ fn detection_score(window: &WindowInfo, game_name: &str, profile: Option<&Favori
 mod tests {
     use super::{
         detection_score, pick_game_window, resolve_game_executable, update_profile_for_window,
-        PendingLaunch,
+        window_is_applied, PendingLaunch,
     };
     use crate::config::{Favorite, WindowArea, WindowSettings};
     use crate::geometry::Rect;
@@ -2073,6 +2110,7 @@ mod tests {
             monitor: Rect::new(0, 0, 2560, 1440),
             topmost: false,
             borderless: false,
+            minimized: false,
         }
     }
 
@@ -2262,5 +2300,57 @@ mod tests {
         assert!(resolve_game_executable(&root, None).is_none());
         assert!(resolve_game_executable(&root.join("missing"), None).is_none());
         let _ = std::fs::remove_dir_all(&root);
+    }
+
+    fn phasmophobia_settings() -> WindowSettings {
+        WindowSettings {
+            area: Some(WindowArea {
+                monitor: 0,
+                device: String::new(),
+                x: 0,
+                y: 0,
+                width: 2560,
+                height: 1440,
+            }),
+            topmost: true,
+            ..WindowSettings::default()
+        }
+    }
+
+    #[test]
+    fn a_window_the_game_reset_is_not_applied_any_more() {
+        let settings = phasmophobia_settings();
+        let target = Rect::new(0, 0, 2560, 1440);
+
+        // What the window looks like right after Apply.
+        let mut window = window("Phasmophobia", "Phasmophobia.exe", 2560, 1440);
+        window.borderless = true;
+        window.topmost = true;
+        assert!(window_is_applied(&window, &settings, target));
+
+        // Phasmophobia goes back to its saved 1920x1080 windowed state.
+        window.borderless = false;
+        window.topmost = false;
+        window.rect = Rect::new(1599, 160, 1920, 1080);
+        assert!(!window_is_applied(&window, &settings, target));
+    }
+
+    #[test]
+    fn losing_the_pin_or_the_area_is_detected() {
+        let settings = phasmophobia_settings();
+        let target = Rect::new(0, 0, 2560, 1440);
+        let mut window = window("Phasmophobia", "Phasmophobia.exe", 2560, 1440);
+        window.borderless = true;
+        window.topmost = true;
+        assert!(window_is_applied(&window, &settings, target));
+
+        // Frame gone but not topmost: still needs re-applying.
+        window.topmost = false;
+        assert!(!window_is_applied(&window, &settings, target));
+
+        // Topmost back but the window is somewhere else.
+        window.topmost = true;
+        window.rect = Rect::new(1280, 0, 2560, 1400);
+        assert!(!window_is_applied(&window, &settings, target));
     }
 }
